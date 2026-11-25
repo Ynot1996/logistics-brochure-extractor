@@ -1,0 +1,7 @@
+__pycache__/
+*.db
+assets_export.csv
+.env
+
+# personal interview notes, not for the public repo
+面試講稿.md

@@ -1,0 +1,6 @@
+anthropic>=2.0
+pdfplumber>=0.11
+pydantic>=2.7
+streamlit>=1.50
+pandas>=2.0
+reportlab>=4.0   # only needed to regenerate the sample PDFs

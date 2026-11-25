@@ -1,0 +1,81 @@
+# Logistics Brochure Extractor
+
+Turns agents' sales brochures (PDF) for European logistics warehouses into a clean, validated investment
+database. Built as a weekend-sized prototype of the "unstructured documents -> structured data" workflow.
+
+![Extract view](docs/screenshot_extract.png)
+
+## What it does
+
+```
+PDF ──► pdfplumber text ──► Claude (Pydantic structured output) ──► Python validation ──► SQLite ──► Streamlit review ──► CSV
+                       └──► rule-based regex baseline (offline) ──┘
+```
+
+| Step | File | Detail |
+|---|---|---|
+| 1. Parse | `extract.py` | `pdfplumber` text per page, cleans glyph artefacts such as `(cid:127)` bullets |
+| 2. Extract | `extract.py` | Claude returns an `AssetExtraction` Pydantic object: values **as stated** plus a verbatim evidence quote for each field |
+| 3. Validate | `validate.py` | Deterministic Python, never the LLM (see below) |
+| 4. Store | `storage.py` | SQLite, one row per (file hash, method); re-processing a file updates it instead of duplicating it |
+| 5. Review | `app.py` | Analyst edits values and ticks *reviewed*; CSV export; rent/sqm chart; list of open flags |
+
+Extracted fields: asset name, city, postcode, country, total area (normalised to **both sqm and sq ft**),
+passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants, ESG rating.
+
+### Validation checks (`validate.py`)
+
+1. **Units**: area converted sqm <-> sq ft (1 sqm = 10.76391 sq ft); the reported unit is kept for audit.
+2. **Cross-check against the raw text**: every headline area figure in the PDF is re-parsed independently of the LLM;
+   disagreement > 3 % raises a warning (the Duisburg brochure says 215,000 sq ft *and* 18,600 m², a 7 % gap).
+3. **Plausibility ranges**: area 1,000-400,000 sqm; rent EUR 25-200 / sqm / yr on let area.
+4. **Logic**: vacancy within 0-100; part-let asset with no tenants; 100 % vacant with tenants; undisclosed tenants.
+5. **Postcode format** by country (UK, FR, DE, NL, PL, ...).
+6. **Missing values** flagged per field, with a completeness score.
+7. **Hallucination guard**: each evidence quote from the LLM must actually appear in the PDF text.
+
+A record is `OK` only with zero errors/warnings; otherwise `Needs review`.
+
+### Sample data
+
+`generate_brochures.py` creates three **fictional** brochures with deliberately different layouts:
+
+| File | Layout | Traps |
+|---|---|---|
+| 01 Corby (UK) | Bullet summary + tables | sq ft, GBP, office area that must not be taken as total |
+| 02 Lyon (FR) | Two-column, tenancy schedule | Columns interleave in extracted text; occupancy given instead of vacancy; price "on application" is not rent |
+| 03 Duisburg (DE) | Marketing teaser | Conflicting areas, rent "upon request", no ESG rating, tenant under NDA |
+
+The rule-based baseline gets Corby right but silently misses the second Lyon tenant and the Duisburg vacancy,
+which is the point: regex is brittle across layouts, the LLM handles layout, Python handles trust.
+
+## Run it
+
+```bash
+pip install -r requirements.txt
+export ANTHROPIC_API_KEY=sk-ant-...        # optional: without it, use the rule-based mode
+streamlit run app.py                       # UI -> click "Use 3 sample brochures"
+
+python pipeline.py sample_pdfs/            # batch / CLI mode, writes assets.db + assets_export.csv
+python pipeline.py sample_pdfs/ --rules    # offline mode
+python generate_brochures.py               # regenerate the sample PDFs
+```
+
+Model defaults to `claude-opus-5-5` (override with `CLAUDE_MODEL`). Effort is set to `low`; one brochure is about
+3k input tokens.
+
+## Design decisions
+
+- **LLM extracts, code computes.** The model returns numbers in the document's own unit and currency; conversions,
+  FX and derived metrics are deterministic and testable.
+- **Evidence for every value**, so a reviewer can verify a number in seconds and the system can detect invented quotes.
+- **Typed schema** (Pydantic + structured output) means the database never receives malformed JSON.
+- **Human in the loop**: flags route records to review instead of silently entering the warehouse.
+
+## Next steps
+
+- Send the PDF itself to Claude (document block) for scanned brochures and floor-plan images.
+- Live FX table with as-of dates; currency of record per fund.
+- Unit tests with a labelled "golden set" of brochures to measure field-level accuracy, LLM vs rules.
+- Load into the firm's data warehouse (Postgres/Snowflake) and schedule inbox ingestion.
+- Entity resolution: match tenants and assets against CRM records.
