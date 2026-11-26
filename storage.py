@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS assets (
     area_sqft REAL,
     area_unit_reported TEXT,
     passing_rent_annual REAL,
+    rent_period_reported TEXT,
     rent_currency TEXT,
     passing_rent_eur REAL,
     rent_eur_per_sqm REAL,
@@ -42,14 +43,22 @@ CREATE TABLE IF NOT EXISTS assets (
 """
 
 COLUMNS = ["file_name", "file_sha256", "method", "model", "extracted_at", "asset_name", "city", "postcode",
-           "country", "area_sqm", "area_sqft", "area_unit_reported", "passing_rent_annual", "rent_currency",
+           "country", "area_sqm", "area_sqft", "area_unit_reported", "passing_rent_annual", "rent_period_reported", "rent_currency",
            "passing_rent_eur", "rent_eur_per_sqm", "vacancy_rate_pct", "main_tenants", "esg_rating",
            "completeness_pct", "status", "flag_count", "flags_json", "evidence_json"]
+
+
+# Columns added after v1; ALTER TABLE keeps databases created by older versions working.
+MIGRATIONS = {"rent_period_reported": "TEXT"}
 
 
 def connect(path: Path = DB_PATH) -> sqlite3.Connection:
     con = sqlite3.connect(path)
     con.executescript(SCHEMA)
+    existing = {r[1] for r in con.execute("PRAGMA table_info(assets)")}
+    for col, typ in MIGRATIONS.items():
+        if col not in existing:
+            con.execute(f"ALTER TABLE assets ADD COLUMN {col} {typ}")
     return con
 
 

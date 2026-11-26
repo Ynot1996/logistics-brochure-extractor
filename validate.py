@@ -16,6 +16,8 @@ FX_TO_EUR = {"EUR": 1.0, "GBP": 1.17, "PLN": 0.23, "SEK": 0.088, "DKK": 0.134, "
 AREA_SQM_RANGE = (1_000, 400_000)
 RENT_EUR_SQM_RANGE = (25, 200)          # EUR / sqm / year
 AREA_CONFLICT_TOL = 0.03                # 3 %
+RECON_TOL = 0.02                        # 2 % tolerance when reconciling schedule totals
+PERIODS_PER_YEAR = {"year": 1, "quarter": 4, "month": 12}
 
 POSTCODE_PATTERNS = {
     "United Kingdom": r"^[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}$",
@@ -48,6 +50,35 @@ def area_mentions_sqm(text: str) -> list[tuple[str, float, str]]:
     return found
 
 
+def reconcile_schedule(ex: AssetExtraction, add) -> None:
+    """Totals in a tenancy schedule must agree with the headline area, rent and vacancy."""
+    rows = ex.tenancy_schedule
+    if not rows:
+        return
+    total_area = ex.total_area_value
+    areas = [r.area_value for r in rows if r.area_value is not None]
+    if total_area and areas:
+        s = sum(areas)
+        if abs(s - total_area) / total_area > RECON_TOL:
+            add("tenancy_schedule", "warning", f"Schedule areas add up to {s:,.0f} but the total area is "
+                                               f"{total_area:,.0f} ({(s - total_area) / total_area:+.1%}). "
+                                               "A row may be missing or mis-read.")
+        vacant = sum(r.area_value or 0 for r in rows if "vacant" in r.tenant.lower())
+        if ex.vacancy_rate_pct is not None and abs(100 * vacant / total_area - ex.vacancy_rate_pct) > 1.0:
+            add("vacancy", "warning", f"Vacant rows in the schedule are {100 * vacant / total_area:.1f}% of the area, "
+                                      f"but stated vacancy is {ex.vacancy_rate_pct:.1f}%.")
+    rents = [r.annual_rent for r in rows if r.annual_rent is not None]
+    if rents and ex.passing_rent_amount and (ex.rent_period or "year") == "year":
+        s = sum(rents)
+        if abs(s - ex.passing_rent_amount) / ex.passing_rent_amount > RECON_TOL:
+            add("tenancy_schedule", "warning", f"Schedule rents add up to {s:,.0f} but passing rent is "
+                                               f"{ex.passing_rent_amount:,.0f}.")
+    named = [r.tenant for r in rows if "vacant" not in r.tenant.lower()]
+    missing = [t for t in named if not any(_norm(t) in _norm(m) or _norm(m) in _norm(t) for m in ex.main_tenants)]
+    if missing:
+        add("main_tenants", "warning", f"In the tenancy schedule but not in main tenants: {', '.join(missing)}.")
+
+
 def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256: str,
              method: str, model: str | None = None) -> AssetRecord:
     flags: list[Flag] = []
@@ -57,7 +88,7 @@ def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256:
         file_name=file_name, file_sha256=file_sha256, method=method, model=model,
         extracted_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         asset_name=ex.asset_name, city=ex.city, postcode=(ex.postcode or None), country=ex.country,
-        passing_rent_annual=ex.passing_rent_annual, rent_currency=ex.rent_currency,
+        rent_currency=ex.rent_currency, rent_period_reported=ex.rent_period,
         vacancy_rate_pct=ex.vacancy_rate_pct, main_tenants=ex.main_tenants, esg_rating=ex.esg_rating,
         evidence=ex.evidence, notes=ex.notes,
     )
@@ -84,13 +115,20 @@ def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256:
     elif ex.total_area_value and not ex.total_area_unit:
         add("area", "error", "Area value found but the unit is unknown.")
 
-    # 2. Rent: FX to EUR and rent per sqm sanity check --------------------------------------
-    if ex.passing_rent_annual is not None:
+    # 2. Rent: annualise, FX to EUR and rent per sqm sanity check -----------------------------
+    if ex.passing_rent_amount is not None:
+        period = ex.rent_period or "year"
+        if not ex.rent_period:
+            add("passing_rent", "warning", "Rent period not stated; assumed per year.")
+        rec.passing_rent_annual = round(ex.passing_rent_amount * PERIODS_PER_YEAR[period], 0)
+        if period != "year":
+            add("passing_rent", "info", f"Annualised rent quoted per {period}: {ex.passing_rent_amount:,.0f} x "
+                                        f"{PERIODS_PER_YEAR[period]} = {rec.passing_rent_annual:,.0f}.")
         if not ex.rent_currency:
             add("passing_rent", "error", "Rent found but currency unknown.")
         else:
             rate = FX_TO_EUR[ex.rent_currency]
-            rec.passing_rent_eur = round(ex.passing_rent_annual * rate, 0)
+            rec.passing_rent_eur = round(rec.passing_rent_annual * rate, 0)
             if ex.rent_currency != "EUR":
                 add("passing_rent", "info", f"Converted {ex.rent_currency} to EUR at demo rate {rate}.")
             if rec.area_sqm:
@@ -102,6 +140,9 @@ def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256:
                     if not lo <= per_sqm <= hi:
                         add("passing_rent", "warning", f"Rent of EUR {per_sqm:,.0f}/sqm/yr on let area is outside "
                                                        f"the typical logistics range EUR {lo}-{hi}.")
+
+    # 2b. Reconcile the tenancy schedule against the headline figures --------------------------
+    reconcile_schedule(ex, add)
 
     # 3. Vacancy ------------------------------------------------------------------------------
     v = ex.vacancy_rate_pct

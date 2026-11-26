@@ -34,13 +34,13 @@ with st.sidebar:
         storage.clear()
         st.success("Database cleared.")
 
-tab_extract, tab_db = st.tabs(["1 · Extract", "2 · Database & export"])
+tab_extract, tab_db, tab_cmp = st.tabs(["1 · Extract", "2 · Database & export", "3 · Compare & accuracy"])
 
 # ---------------------------------------------------------------- extract tab
 with tab_extract:
     uploads = st.file_uploader("Drop brochure PDFs here", type="pdf", accept_multiple_files=True)
     c1, c2 = st.columns([1, 4])
-    use_samples = c1.button("Use 3 sample brochures")
+    use_samples = c1.button(f"Use {len(list(SAMPLES.glob('*.pdf')))} sample brochures")
     run = c2.button("▶ Extract", type="primary", disabled=not uploads)
 
     files: list[tuple[str, bytes]] = []
@@ -71,7 +71,8 @@ with tab_extract:
                 ("Total area", f"{rec.area_sqm:,.0f} sqm" if rec.area_sqm else "—",
                  f"{rec.area_sqft:,.0f} sq ft (reported in {rec.area_unit_reported})" if rec.area_sqft else ""),
                 ("Passing rent p.a.", rent,
-                 f"€{rec.rent_eur_per_sqm:,.0f} / sqm / yr on let area" if rec.rent_eur_per_sqm else ""),
+                 (f"€{rec.rent_eur_per_sqm:,.0f} / sqm / yr on let area" if rec.rent_eur_per_sqm else "")
+                 + (f" · quoted per {rec.rent_period_reported}" if rec.rent_period_reported not in (None, "year") else "")),
                 ("Vacancy", f"{rec.vacancy_rate_pct:.0f}%" if rec.vacancy_rate_pct is not None else "—", ""),
             ]
             for col, (label, value, sub) in zip(m, cards):
@@ -145,3 +146,32 @@ with tab_db:
                 for r in df.itertuples() for f in json.loads(r.flags_json) if f["severity"] != "info"]
         if rows:
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+# ---------------------------------------------------------------- compare tab
+with tab_cmp:
+    st.markdown("**Claude vs rule-based, per brochure.** Run the same PDFs with both methods (switch in the sidebar) "
+                "and differences are highlighted.")
+    df = storage.load()
+    if df.empty or df["method"].nunique() < 2:
+        st.info("Extract the brochures with both methods to compare them here.")
+    else:
+        fields = ["asset_name", "city", "postcode", "area_sqm", "passing_rent_annual", "rent_currency",
+                  "vacancy_rate_pct", "main_tenants", "esg_rating", "status"]
+        long = df.drop_duplicates(["file_sha256", "method"]).melt(
+            id_vars=["file_name", "method"], value_vars=fields, var_name="field")
+        wide = long.pivot_table(index=["file_name", "field"], columns="method", values="value",
+                                aggfunc="first").reset_index()
+        methods = [c for c in wide.columns if c not in ("file_name", "field")]
+        wide["differs"] = wide[methods].astype(str).nunique(axis=1) > 1
+        only_diff = st.toggle("Show differences only", value=True)
+        view = wide[wide["differs"]] if only_diff else wide
+        st.dataframe(view.style.apply(lambda r: ["background-color: #fff3cd" if r["differs"] else ""] * len(r),
+                                      axis=1), hide_index=True, width="stretch",
+                     column_order=["file_name", "field", *methods])
+
+    st.markdown("**Accuracy on the hand-labelled golden set** (`python evaluate.py`)")
+    report = Path(__file__).parent / "docs" / "eval_report.md"
+    if report.exists():
+        st.markdown(report.read_text(encoding="utf-8"))
+    else:
+        st.caption("Run `python evaluate.py --out docs/eval_report.md` to generate the report.")

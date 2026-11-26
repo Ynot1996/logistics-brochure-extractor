@@ -4,4 +4,5 @@ pydantic>=2.7
 streamlit>=1.50
 pandas>=2.0
 reportlab>=4.0   # only needed to regenerate the sample PDFs
+pypdfium2>=4.0   # only needed to regenerate the scanned sample PDF
 pytest>=8.0     # tests + golden-set eval

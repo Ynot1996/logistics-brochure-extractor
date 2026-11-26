@@ -14,6 +14,12 @@ class Evidence(BaseModel):
     quote: str = Field(description="Short verbatim quote copied exactly from the document.")
 
 
+class TenancyLine(BaseModel):
+    tenant: str = Field(description="Tenant name as in the tenancy schedule, or 'Vacant' for vacant units.")
+    area_value: Optional[float] = Field(None, description="Area of this line, same unit as total_area_unit.")
+    annual_rent: Optional[float] = Field(None, description="Annual rent of this line as stated, null if vacant.")
+
+
 class AssetExtraction(BaseModel):
     asset_name: Optional[str] = Field(None, description="Marketing name of the asset/building.")
     street_address: Optional[str] = None
@@ -27,14 +33,18 @@ class AssetExtraction(BaseModel):
     total_area_unit: Optional[Literal["sqm", "sqft"]] = Field(None, description="Unit of total_area_value.")
     area_basis: Optional[str] = Field(None, description="Measurement basis as stated, e.g. GIA, GLA, lettable.")
 
-    passing_rent_annual: Optional[float] = Field(None, description="Current contracted (passing) rent per year "
-                                                                   "for the whole asset. NOT asking price, ERV or price guidance.")
+    passing_rent_amount: Optional[float] = Field(None, description="Current contracted (passing) rent for the whole "
+                                                                   "asset, as stated. NOT asking price, ERV or price guidance.")
+    rent_period: Optional[Literal["year", "quarter", "month"]] = Field(None, description="Period that "
+                                                                                       "passing_rent_amount covers.")
     rent_currency: Optional[Literal["EUR", "GBP", "PLN", "SEK", "DKK", "CZK", "CHF"]] = None
 
     vacancy_rate_pct: Optional[float] = Field(None, description="Vacancy as % of area (0-100). "
                                                                 "Derive as 100 - occupancy if only occupancy is stated.")
     main_tenants: List[str] = Field(default_factory=list, description="Tenant names. For undisclosed tenants use "
                                                                        "a short description in brackets, e.g. '[Undisclosed parcel carrier]'.")
+    tenancy_schedule: List[TenancyLine] = Field(default_factory=list, description="Rows of the tenancy schedule "
+                                                "table if the document has one (include vacant rows), else empty.")
     esg_rating: Optional[str] = Field(None, description="ESG certifications/ratings as stated, e.g. "
                                                         "'BREEAM Very Good; EPC A'. Null if none is stated.")
 
@@ -68,6 +78,7 @@ class AssetRecord(BaseModel):
     area_sqft: Optional[float] = None
     area_unit_reported: Optional[str] = None
     passing_rent_annual: Optional[float] = None
+    rent_period_reported: Optional[str] = None
     rent_currency: Optional[str] = None
     passing_rent_eur: Optional[float] = None
     rent_eur_per_sqm: Optional[float] = None

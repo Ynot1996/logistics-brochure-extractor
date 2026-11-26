@@ -18,7 +18,7 @@ PDF ──► pdfplumber text ──► Claude (Pydantic structured output) ─�
 | 2. Extract | `extract.py` | Claude returns an `AssetExtraction` Pydantic object: values **as stated** plus a verbatim evidence quote for each field |
 | 3. Validate | `validate.py` | Deterministic Python, never the LLM (see below) |
 | 4. Store | `storage.py` | SQLite, one row per (file hash, method); re-processing a file updates it instead of duplicating it |
-| 5. Review | `app.py` | Analyst edits values and ticks *reviewed*; CSV export; rent/sqm chart; list of open flags |
+| 5. Review | `app.py` | Analyst edits values and ticks *reviewed*; CSV export; rent/sqm chart; list of open flags; side-by-side Claude vs rules comparison and the golden-set accuracy report |
 
 Extracted fields: asset name, city, postcode, country, total area (normalised to **both sqm and sq ft**),
 passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants, ESG rating.
@@ -32,50 +32,57 @@ passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants
 4. **Logic**: vacancy within 0-100; part-let asset with no tenants; 100 % vacant with tenants; undisclosed tenants.
 5. **Postcode format** by country (UK, FR, DE, NL, PL, ...).
 6. **Missing values** flagged per field, with a completeness score.
-7. **Hallucination guard**: each evidence quote from the LLM must actually appear in the PDF text.
+7. **Rent period**: rent quoted per month or quarter (common in Poland and parts of CEE) is annualised and the
+   original period is kept for audit.
+8. **Tenancy schedule reconciliation**: when a brochure has a tenancy table, its rows must add up to the headline
+   total area and passing rent (2 % tolerance), the vacant rows must match the stated vacancy, and every tenant in
+   the table must appear in the tenant list. This catches a row that was dropped or mis-read.
+9. **Hallucination guard**: each evidence quote from the LLM must actually appear in the PDF text.
    For scanned PDFs there is no text to check against, so the record is always sent to review.
 
 A record is `OK` only with zero errors/warnings; otherwise `Needs review`.
 
 ### Sample data
 
-`generate_brochures.py` creates three **fictional** brochures with deliberately different layouts:
+`generate_brochures.py` creates five **fictional** brochures with deliberately different layouts:
 
 | File | Layout | Traps |
 |---|---|---|
 | 01 Corby (UK) | Bullet summary + tables | sq ft, GBP, office area that must not be taken as total |
 | 02 Lyon (FR) | Two-column, tenancy schedule | Columns interleave in extracted text; occupancy given instead of vacancy; price "on application" is not rent |
 | 03 Duisburg (DE) | Marketing teaser | Conflicting areas, rent "upon request", no ESG rating, tenant under NDA |
+| 04 Venlo (NL) | Key-facts table | Passing rent, ERV and asking price side by side (only one is the rent); sqm and sq ft that *agree*, so no false alarm |
+| 05 Łódź (PL) | **Scanned**: image-only PDF, no text layer | Rent quoted **per month**; the rule-based extractor cannot read it at all |
 
 The rule-based baseline gets Corby right but silently misses the second Lyon tenant and the Duisburg vacancy,
 which is the point: regex is brittle across layouts, the LLM handles layout, Python handles trust.
 
 ## Accuracy (golden set)
 
-`golden/expected.json` holds hand-labelled answers for the three brochures. `evaluate.py` scores each field
+`golden/expected.json` holds hand-labelled answers for the five brochures. `evaluate.py` scores each field
 (numbers within 1 %, null only when the truth is null, tenant lists must match exactly) and prints a table per method.
 Latest offline run (`docs/eval_report.md`):
 
 | Field | rules |
 |---|---|
-| asset_name, postcode, rent, currency, ESG | 3/3 each |
-| city, area, vacancy | 2/3 each |
-| country, tenants | 1/3 each |
-| **Overall** | **77%** |
+| asset_name, postcode, rent, currency, ESG | 4/5 each |
+| city, area, vacancy | 3/5 each |
+| country, tenants | 2/5 each |
+| **Overall** | **66%** (0% on the scanned Łódź brochure) |
 
 With `ANTHROPIC_API_KEY` set, `python evaluate.py` adds a `claude` column next to it.
 
 ## Tests and CI
 
-`pytest` covers the validation rules, scanned-PDF routing, SQLite upsert/review, and a regression check on the
-rule-based baseline. GitHub Actions runs the tests and the offline eval on every push (no API key needed).
+`pytest` (23 tests) covers the validation rules, rent annualisation, tenancy-schedule reconciliation,
+scanned-PDF routing, SQLite upsert/review and schema migration, and a regression check on the rule-based baseline. GitHub Actions runs the tests and the offline eval on every push (no API key needed).
 
 ## Run it
 
 ```bash
 pip install -r requirements.txt
 export ANTHROPIC_API_KEY=sk-ant-...        # optional: without it, use the rule-based mode
-streamlit run app.py                       # UI -> click "Use 3 sample brochures"
+streamlit run app.py                       # UI -> click "Use 5 sample brochures"
 
 python pipeline.py sample_pdfs/            # batch / CLI mode, writes assets.db + assets_export.csv
 python pipeline.py sample_pdfs/ --rules    # offline mode

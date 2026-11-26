@@ -8,8 +8,14 @@
     "passing_rent_annual": 2277870,
     "rent_currency": "GBP",
     "vacancy_rate_pct": 0,
-    "main_tenants": ["Hartwell Retail Group Ltd"],
-    "esg_keywords": ["BREEAM", "Very Good", "EPC"]
+    "main_tenants": [
+      "Hartwell Retail Group Ltd"
+    ],
+    "esg_keywords": [
+      "BREEAM",
+      "Very Good",
+      "EPC"
+    ]
   },
   "02_Parc_Logistique_Lyon_Saint_Exupery.pdf": {
     "asset_name": "Parc Logistique Lyon-Saint-Exupéry – Bâtiment C",
@@ -20,8 +26,14 @@
     "passing_rent_annual": 2041200,
     "rent_currency": "EUR",
     "vacancy_rate_pct": 15,
-    "main_tenants": ["Transports Mercier SAS", "BioNord Pharma Logistique"],
-    "esg_keywords": ["BREEAM", "Excellent"]
+    "main_tenants": [
+      "Transports Mercier SAS",
+      "BioNord Pharma Logistique"
+    ],
+    "esg_keywords": [
+      "BREEAM",
+      "Excellent"
+    ]
   },
   "03_RheinRuhr_LastMile_Hub_Duisburg.pdf": {
     "asset_name": "Rhein-Ruhr Last-Mile Hub",
@@ -32,7 +44,45 @@
     "passing_rent_annual": null,
     "rent_currency": null,
     "vacancy_rate_pct": 22,
-    "main_tenants": ["[undisclosed]", "Kessler Kühllogistik GmbH"],
+    "main_tenants": [
+      "[undisclosed]",
+      "Kessler Kühllogistik GmbH"
+    ],
     "esg_keywords": null
+  },
+  "04_Venlo_Trade_Port_West_DC3.pdf": {
+    "asset_name": "Venlo Trade Port West – DC 3",
+    "city": "Venlo",
+    "postcode": "5928 PG",
+    "country": "Netherlands",
+    "area_sqm": 54300,
+    "passing_rent_annual": 3420900,
+    "rent_currency": "EUR",
+    "vacancy_rate_pct": 0,
+    "main_tenants": [
+      "Fenwick Electronics Europe B.V."
+    ],
+    "esg_keywords": [
+      "BREEAM",
+      "Outstanding"
+    ]
+  },
+  "05_Lodz_East_Logistics_Park_SCANNED.pdf": {
+    "asset_name": "Łódź East Logistics Park – Hall B",
+    "city": "Łódź",
+    "postcode": "95-100",
+    "country": "Poland",
+    "area_sqm": 31200,
+    "passing_rent_annual": 1412232,
+    "rent_currency": "EUR",
+    "vacancy_rate_pct": 8,
+    "main_tenants": [
+      "Polmarket Dystrybucja Sp. z o.o.",
+      "NordCargo Polska S.A."
+    ],
+    "esg_keywords": [
+      "BREEAM",
+      "Very Good"
+    ]
   }
 }
