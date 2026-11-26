@@ -1,0 +1,38 @@
+{
+  "01_Corby_Link_Logistics_Centre.pdf": {
+    "asset_name": "Corby Link Logistics Centre",
+    "city": "Corby",
+    "postcode": "NN17 5XY",
+    "country": "United Kingdom",
+    "area_sqm": 30231.6,
+    "passing_rent_annual": 2277870,
+    "rent_currency": "GBP",
+    "vacancy_rate_pct": 0,
+    "main_tenants": ["Hartwell Retail Group Ltd"],
+    "esg_keywords": ["BREEAM", "Very Good", "EPC"]
+  },
+  "02_Parc_Logistique_Lyon_Saint_Exupery.pdf": {
+    "asset_name": "Parc Logistique Lyon-Saint-Exupéry – Bâtiment C",
+    "city": "Lyon",
+    "postcode": "69124",
+    "country": "France",
+    "area_sqm": 42850,
+    "passing_rent_annual": 2041200,
+    "rent_currency": "EUR",
+    "vacancy_rate_pct": 15,
+    "main_tenants": ["Transports Mercier SAS", "BioNord Pharma Logistique"],
+    "esg_keywords": ["BREEAM", "Excellent"]
+  },
+  "03_RheinRuhr_LastMile_Hub_Duisburg.pdf": {
+    "asset_name": "Rhein-Ruhr Last-Mile Hub",
+    "city": "Duisburg",
+    "postcode": "47229",
+    "country": "Germany",
+    "area_sqm": 18600,
+    "passing_rent_annual": null,
+    "rent_currency": null,
+    "vacancy_rate_pct": 22,
+    "main_tenants": ["[undisclosed]", "Kessler Kühllogistik GmbH"],
+    "esg_keywords": null
+  }
+}

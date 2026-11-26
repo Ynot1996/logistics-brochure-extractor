@@ -4,6 +4,7 @@ Two extractors share one output contract:
   * `extract_with_claude`  - Claude API + Pydantic structured output (main path)
   * `extract_with_rules`   - regex heuristics; offline fallback / baseline to compare against
 """
+import base64
 import hashlib
 import os
 import re
@@ -49,8 +50,26 @@ Rules:
 - Text may come from a multi-column layout, so sentences can be interleaved with table rows. Read carefully."""
 
 
+MIN_TEXT_CHARS = 200  # below this the PDF is treated as scanned / image-only
+
+
+def has_text_layer(text: str) -> bool:
+    body = re.sub(r"--- page \d+ ---", "", text)
+    return len(re.sub(r"\s", "", body)) >= MIN_TEXT_CHARS
+
+
+def build_user_content(text: str, file_name: str, pdf_bytes: bytes | None = None) -> list[dict]:
+    """Text layer if the PDF has one; otherwise send the PDF itself so Claude reads the page images."""
+    ask = {"type": "text", "text": "Extract the asset data from this brochure."}
+    if pdf_bytes is not None and not has_text_layer(text):
+        return [{"type": "document", "title": file_name,
+                 "source": {"type": "base64", "media_type": "application/pdf",
+                            "data": base64.standard_b64encode(pdf_bytes).decode()}}, ask]
+    return [{"type": "text", "text": f'<document filename="{file_name}">\n{text}\n</document>'}, ask]
+
+
 def extract_with_claude(text: str, file_name: str, api_key: str | None = None,
-                        model: str = DEFAULT_MODEL) -> AssetExtraction:
+                        model: str = DEFAULT_MODEL, pdf_bytes: bytes | None = None) -> AssetExtraction:
     import anthropic
 
     client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
@@ -59,11 +78,7 @@ def extract_with_claude(text: str, file_name: str, api_key: str | None = None,
         max_tokens=16000,
         system=SYSTEM_PROMPT,
         output_config={"effort": "low"},
-        messages=[{
-            "role": "user",
-            "content": f'<document filename="{file_name}">\n{text}\n</document>\n\n'
-                       "Extract the asset data from this brochure.",
-        }],
+        messages=[{"role": "user", "content": build_user_content(text, file_name, pdf_bytes)}],
         output_format=AssetExtraction,
     )
     if response.stop_reason == "refusal":

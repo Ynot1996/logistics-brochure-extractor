@@ -5,6 +5,7 @@ Every check produces a Flag so a reviewer sees *why* a record needs attention.
 import re
 from datetime import datetime, timezone
 
+from extract import has_text_layer
 from schema import AssetExtraction, AssetRecord, Flag
 
 SQFT_PER_SQM = 10.763910  # exact: 1 m = 3.28084 ft
@@ -132,7 +133,11 @@ def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256:
 
     # 6. Hallucination guard: every evidence quote must exist in the source text ------------
     src = _norm(raw_text)
-    for e in ex.evidence:
+    scanned = not has_text_layer(raw_text)
+    if scanned:
+        add("evidence", "warning", "Scanned / image-only PDF: Claude read the page images, so evidence quotes "
+                                   "cannot be checked against a text layer. Verify values manually.")
+    for e in ([] if scanned else ex.evidence):
         q = _norm(e.quote)
         if q and q not in src:
             words = q.split()

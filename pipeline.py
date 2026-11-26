@@ -19,7 +19,7 @@ def process(data: bytes, file_name: str, method: str = "claude", api_key: str | 
             model: str = DEFAULT_MODEL) -> tuple[AssetRecord, str]:
     text = pdf_to_text(data)
     if method == "claude":
-        ex = extract_with_claude(text, file_name, api_key=api_key, model=model)
+        ex = extract_with_claude(text, file_name, api_key=api_key, model=model, pdf_bytes=data)
     else:
         ex = extract_with_rules(text, file_name)
         model = None

@@ -14,7 +14,7 @@ PDF ──► pdfplumber text ──► Claude (Pydantic structured output) ─�
 
 | Step | File | Detail |
 |---|---|---|
-| 1. Parse | `extract.py` | `pdfplumber` text per page, cleans glyph artefacts such as `(cid:127)` bullets |
+| 1. Parse | `extract.py` | `pdfplumber` text per page, cleans glyph artefacts such as `(cid:127)` bullets. Scanned / image-only PDFs (no text layer) are sent to Claude as a PDF document block instead |
 | 2. Extract | `extract.py` | Claude returns an `AssetExtraction` Pydantic object: values **as stated** plus a verbatim evidence quote for each field |
 | 3. Validate | `validate.py` | Deterministic Python, never the LLM (see below) |
 | 4. Store | `storage.py` | SQLite, one row per (file hash, method); re-processing a file updates it instead of duplicating it |
@@ -33,6 +33,7 @@ passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants
 5. **Postcode format** by country (UK, FR, DE, NL, PL, ...).
 6. **Missing values** flagged per field, with a completeness score.
 7. **Hallucination guard**: each evidence quote from the LLM must actually appear in the PDF text.
+   For scanned PDFs there is no text to check against, so the record is always sent to review.
 
 A record is `OK` only with zero errors/warnings; otherwise `Needs review`.
 
@@ -49,6 +50,26 @@ A record is `OK` only with zero errors/warnings; otherwise `Needs review`.
 The rule-based baseline gets Corby right but silently misses the second Lyon tenant and the Duisburg vacancy,
 which is the point: regex is brittle across layouts, the LLM handles layout, Python handles trust.
 
+## Accuracy (golden set)
+
+`golden/expected.json` holds hand-labelled answers for the three brochures. `evaluate.py` scores each field
+(numbers within 1 %, null only when the truth is null, tenant lists must match exactly) and prints a table per method.
+Latest offline run (`docs/eval_report.md`):
+
+| Field | rules |
+|---|---|
+| asset_name, postcode, rent, currency, ESG | 3/3 each |
+| city, area, vacancy | 2/3 each |
+| country, tenants | 1/3 each |
+| **Overall** | **77%** |
+
+With `ANTHROPIC_API_KEY` set, `python evaluate.py` adds a `claude` column next to it.
+
+## Tests and CI
+
+`pytest` covers the validation rules, scanned-PDF routing, SQLite upsert/review, and a regression check on the
+rule-based baseline. GitHub Actions runs the tests and the offline eval on every push (no API key needed).
+
 ## Run it
 
 ```bash
@@ -59,6 +80,8 @@ streamlit run app.py                       # UI -> click "Use 3 sample brochures
 python pipeline.py sample_pdfs/            # batch / CLI mode, writes assets.db + assets_export.csv
 python pipeline.py sample_pdfs/ --rules    # offline mode
 python generate_brochures.py               # regenerate the sample PDFs
+python evaluate.py                         # field-level accuracy vs golden set (rules, + Claude if key set)
+python -m pytest -q                        # tests
 ```
 
 Model defaults to `claude-opus-5-5` (override with `CLAUDE_MODEL`). Effort is set to `low`; one brochure is about
@@ -74,8 +97,7 @@ Model defaults to `claude-opus-5-5` (override with `CLAUDE_MODEL`). Effort is se
 
 ## Next steps
 
-- Send the PDF itself to Claude (document block) for scanned brochures and floor-plan images.
 - Live FX table with as-of dates; currency of record per fund.
-- Unit tests with a labelled "golden set" of brochures to measure field-level accuracy, LLM vs rules.
+- Grow the golden set with real (anonymised) brochures and track Claude accuracy over time in CI.
 - Load into the firm's data warehouse (Postgres/Snowflake) and schedule inbox ingestion.
 - Entity resolution: match tenants and assets against CRM records.

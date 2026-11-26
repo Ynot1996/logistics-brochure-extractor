@@ -5,3 +5,4 @@ assets_export.csv
 
 # personal interview notes, not for the public repo
 面試講稿.md
+.pytest_cache/
