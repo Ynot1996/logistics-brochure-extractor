@@ -10,13 +10,14 @@ import sys
 from pathlib import Path
 
 import storage
-from extract import DEFAULT_MODEL, extract_with_claude, extract_with_rules, pdf_to_text, sha256
-from schema import AssetRecord
+from extract import (DEFAULT_MODEL, extract_with_claude, extract_with_rules, has_text_layer, pdf_to_text,
+                     sha256)
+from schema import AssetRecord, Flag
 from validate import validate
 
 
 def process(data: bytes, file_name: str, method: str = "claude", api_key: str | None = None,
-            model: str = DEFAULT_MODEL) -> tuple[AssetRecord, str]:
+            model: str = DEFAULT_MODEL, db_path: Path | None = None) -> tuple[AssetRecord, str]:
     text = pdf_to_text(data)
     if method == "claude":
         ex = extract_with_claude(text, file_name, api_key=api_key, model=model, pdf_bytes=data)
@@ -24,7 +25,12 @@ def process(data: bytes, file_name: str, method: str = "claude", api_key: str | 
         ex = extract_with_rules(text, file_name)
         model = None
     rec = validate(ex, text, file_name=file_name, file_sha256=sha256(data), method=method, model=model)
-    storage.upsert(rec)
+    if method != "claude" and not has_text_layer(text):
+        rec.flags.insert(0, Flag(field="document", severity="error",
+                                 message="Scanned PDF with no text layer: the rule-based extractor cannot read it. "
+                                         "Use Claude, which reads the page images."))
+        rec.status = "Needs review"
+    storage.upsert(rec, db_path or storage.DB_PATH)
     return rec, text
 
 

@@ -16,6 +16,17 @@ FX_TO_EUR = {"EUR": 1.0, "GBP": 1.17, "PLN": 0.23, "SEK": 0.088, "DKK": 0.134, "
 AREA_SQM_RANGE = (1_000, 400_000)
 RENT_EUR_SQM_RANGE = (25, 200)          # EUR / sqm / year
 AREA_CONFLICT_TOL = 0.03                # 3 %
+RECON_TOL = 0.02                        # 2 % tolerance when reconciling schedule totals
+PERIODS_PER_YEAR = {"year": 1, "quarter": 4, "month": 12}
+
+# Typical purchaser's costs (transfer tax + fees) used to turn a price into a net initial yield:
+# NIY = annual rent / (price x (1 + costs)). Demo values; in production keep a dated table per country.
+PURCHASER_COSTS = {"United Kingdom": 0.068, "France": 0.075, "Germany": 0.070, "Netherlands": 0.105,
+                   "Poland": 0.025, "Spain": 0.075, "Italy": 0.040, "Belgium": 0.125}
+DEFAULT_PURCHASER_COSTS = 0.065
+NIY_TOL_PP = 0.15                       # stated vs calculated yield, percentage points
+NIY_RANGE = (2.5, 12.0)                 # plausible logistics NIY, %
+PRICE_EUR_SQM_RANGE = (300, 6_000)      # plausible capital value, EUR / sqm
 
 POSTCODE_PATTERNS = {
     "United Kingdom": r"^[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}$",
@@ -48,6 +59,79 @@ def area_mentions_sqm(text: str) -> list[tuple[str, float, str]]:
     return found
 
 
+def check_price_and_yield(ex: AssetExtraction, rec: AssetRecord, add) -> None:
+    rec.asking_price, rec.price_currency = ex.asking_price, ex.price_currency
+    rec.price_basis, rec.stated_niy_pct = ex.price_basis, ex.stated_niy_pct
+
+    if ex.asking_price is None:
+        if ex.price_basis == "price on application":
+            add("asking_price", "info", "Price on application: no figure in the brochure.")
+        else:
+            add("asking_price", "warning", "No asking price found.")
+    elif not ex.price_currency:
+        add("asking_price", "error", "Price found but currency unknown.")
+    else:
+        rec.asking_price_eur = round(ex.asking_price * FX_TO_EUR[ex.price_currency], 0)
+        if rec.area_sqm:
+            rec.price_eur_per_sqm = round(rec.asking_price_eur / rec.area_sqm, 0)
+            lo, hi = PRICE_EUR_SQM_RANGE
+            if not lo <= rec.price_eur_per_sqm <= hi:
+                add("asking_price", "warning", f"Capital value EUR {rec.price_eur_per_sqm:,.0f}/sqm is outside "
+                                               f"the typical range EUR {lo:,}-{hi:,}.")
+
+    if ex.asking_price and rec.passing_rent_annual and ex.price_currency and rec.rent_currency:
+        if ex.price_currency != rec.rent_currency:
+            add("asking_price", "warning", "Rent and price are in different currencies; yield not calculated.")
+        else:
+            costs = PURCHASER_COSTS.get(rec.country or "", DEFAULT_PURCHASER_COSTS)
+            niy = 100 * rec.passing_rent_annual / (ex.asking_price * (1 + costs))
+            rec.calculated_niy_pct = round(niy, 2)
+            if ex.stated_niy_pct is not None:
+                gap = niy - ex.stated_niy_pct
+                if abs(gap) > NIY_TOL_PP:
+                    add("stated_niy", "warning", f"Stated NIY {ex.stated_niy_pct:.2f}% but rent / (price x "
+                                                 f"{1 + costs:.3f}) gives {niy:.2f}% ({gap:+.2f} pp). "
+                                                 "Check rent, price or the purchaser's costs assumption.")
+                else:
+                    add("stated_niy", "info", f"Stated NIY {ex.stated_niy_pct:.2f}% reconciles with rent and price "
+                                              f"({niy:.2f}% at {costs:.1%} purchaser's costs).")
+            else:
+                add("stated_niy", "info", f"No yield stated; calculated NIY {niy:.2f}% at {costs:.1%} "
+                                          "purchaser's costs.")
+            lo, hi = NIY_RANGE
+            if not lo <= niy <= hi:
+                add("stated_niy", "warning", f"Calculated NIY {niy:.2f}% is outside the plausible range {lo}-{hi}%.")
+
+
+def reconcile_schedule(ex: AssetExtraction, add) -> None:
+    """Totals in a tenancy schedule must agree with the headline area, rent and vacancy."""
+    rows = ex.tenancy_schedule
+    if not rows:
+        return
+    total_area = ex.total_area_value
+    areas = [r.area_value for r in rows if r.area_value is not None]
+    if total_area and areas:
+        s = sum(areas)
+        if abs(s - total_area) / total_area > RECON_TOL:
+            add("tenancy_schedule", "warning", f"Schedule areas add up to {s:,.0f} but the total area is "
+                                               f"{total_area:,.0f} ({(s - total_area) / total_area:+.1%}). "
+                                               "A row may be missing or mis-read.")
+        vacant = sum(r.area_value or 0 for r in rows if "vacant" in r.tenant.lower())
+        if ex.vacancy_rate_pct is not None and abs(100 * vacant / total_area - ex.vacancy_rate_pct) > 1.0:
+            add("vacancy", "warning", f"Vacant rows in the schedule are {100 * vacant / total_area:.1f}% of the area, "
+                                      f"but stated vacancy is {ex.vacancy_rate_pct:.1f}%.")
+    rents = [r.annual_rent for r in rows if r.annual_rent is not None]
+    if rents and ex.passing_rent_amount and (ex.rent_period or "year") == "year":
+        s = sum(rents)
+        if abs(s - ex.passing_rent_amount) / ex.passing_rent_amount > RECON_TOL:
+            add("tenancy_schedule", "warning", f"Schedule rents add up to {s:,.0f} but passing rent is "
+                                               f"{ex.passing_rent_amount:,.0f}.")
+    named = [r.tenant for r in rows if "vacant" not in r.tenant.lower()]
+    missing = [t for t in named if not any(_norm(t) in _norm(m) or _norm(m) in _norm(t) for m in ex.main_tenants)]
+    if missing:
+        add("main_tenants", "warning", f"In the tenancy schedule but not in main tenants: {', '.join(missing)}.")
+
+
 def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256: str,
              method: str, model: str | None = None) -> AssetRecord:
     flags: list[Flag] = []
@@ -57,7 +141,7 @@ def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256:
         file_name=file_name, file_sha256=file_sha256, method=method, model=model,
         extracted_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         asset_name=ex.asset_name, city=ex.city, postcode=(ex.postcode or None), country=ex.country,
-        passing_rent_annual=ex.passing_rent_annual, rent_currency=ex.rent_currency,
+        rent_currency=ex.rent_currency, rent_period_reported=ex.rent_period,
         vacancy_rate_pct=ex.vacancy_rate_pct, main_tenants=ex.main_tenants, esg_rating=ex.esg_rating,
         evidence=ex.evidence, notes=ex.notes,
     )
@@ -84,13 +168,20 @@ def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256:
     elif ex.total_area_value and not ex.total_area_unit:
         add("area", "error", "Area value found but the unit is unknown.")
 
-    # 2. Rent: FX to EUR and rent per sqm sanity check --------------------------------------
-    if ex.passing_rent_annual is not None:
+    # 2. Rent: annualise, FX to EUR and rent per sqm sanity check -----------------------------
+    if ex.passing_rent_amount is not None:
+        period = ex.rent_period or "year"
+        if not ex.rent_period:
+            add("passing_rent", "warning", "Rent period not stated; assumed per year.")
+        rec.passing_rent_annual = round(ex.passing_rent_amount * PERIODS_PER_YEAR[period], 0)
+        if period != "year":
+            add("passing_rent", "info", f"Annualised rent quoted per {period}: {ex.passing_rent_amount:,.0f} x "
+                                        f"{PERIODS_PER_YEAR[period]} = {rec.passing_rent_annual:,.0f}.")
         if not ex.rent_currency:
             add("passing_rent", "error", "Rent found but currency unknown.")
         else:
             rate = FX_TO_EUR[ex.rent_currency]
-            rec.passing_rent_eur = round(ex.passing_rent_annual * rate, 0)
+            rec.passing_rent_eur = round(rec.passing_rent_annual * rate, 0)
             if ex.rent_currency != "EUR":
                 add("passing_rent", "info", f"Converted {ex.rent_currency} to EUR at demo rate {rate}.")
             if rec.area_sqm:
@@ -102,6 +193,12 @@ def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256:
                     if not lo <= per_sqm <= hi:
                         add("passing_rent", "warning", f"Rent of EUR {per_sqm:,.0f}/sqm/yr on let area is outside "
                                                        f"the typical logistics range EUR {lo}-{hi}.")
+
+    # 2a. Price and yield: recompute NIY from rent and price, compare with the stated one --------
+    check_price_and_yield(ex, rec, add)
+
+    # 2b. Reconcile the tenancy schedule against the headline figures --------------------------
+    reconcile_schedule(ex, add)
 
     # 3. Vacancy ------------------------------------------------------------------------------
     v = ex.vacancy_rate_pct

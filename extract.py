@@ -13,7 +13,7 @@ from typing import Union
 
 import pdfplumber
 
-from schema import AssetExtraction, Evidence
+from schema import AssetExtraction, Evidence, TenancyLine
 
 DEFAULT_MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
 
@@ -42,11 +42,14 @@ You turn agents' sales brochures into structured data for the investment databas
 Rules:
 - Extract only what the document states. If a value is not stated, return null (or an empty list). Never guess.
 - Keep numbers in the unit and currency the document uses; do not convert. Conversion happens downstream.
-- passing_rent_annual is the current contracted rent. Asking price, price guidance, ERV or "rent on request" are NOT passing rent.
+- passing_rent_amount is the current contracted rent, with rent_period saying whether it is per year, quarter or month. Asking price, price guidance, ERV or "rent on request" are NOT passing rent.
 - If the document gives occupancy instead of vacancy, vacancy = 100 - occupancy.
 - For every non-null field add one evidence item with a short quote copied character-for-character from the document.
 - If the document contradicts itself (e.g. two different areas), pick the figure in the most formal place
   (schedule/table > headline > marketing copy) and describe the conflict in notes.
+- asking_price is the quoted price for the asset (e.g. "offers in excess of £29.55m" -> 29550000, price_basis
+  "offers in excess of"). stated_niy_pct is the yield as printed; never compute it yourself.
+- If there is a tenancy schedule table, copy its rows into tenancy_schedule (including vacant rows).
 - Text may come from a multi-column layout, so sentences can be interleaved with table rows. Read carefully."""
 
 
@@ -92,9 +95,13 @@ def extract_with_claude(text: str, file_name: str, api_key: str | None = None,
 NUM = r"(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)"
 AREA_RE = re.compile(NUM + r"\s*(sq\.?\s?ft|sqft|square feet|sq\.?\s?m|sqm|m²|m2)", re.I)
 UK_POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2})\b")
+NL_POSTCODE = re.compile(r"\b(\d{4}\s[A-Z]{2})\s+([A-Z][a-z]+)")
 EU_POSTCODE = re.compile(r"\b(\d{5})\s+([A-ZÀ-Ý][\wÀ-ÿ\-]+)")
-RENT_RE = re.compile(r"(£|€|EUR|GBP)\s?([\d,]+(?:\.\d+)?)\s*(?:per annum|per year|pa\b|p\.a\.)", re.I)
-TENANT_RE = re.compile(r"\b([A-Z][\wÀ-ÿ&\.\-]*(?:\s[A-Z][\wÀ-ÿ&\.\-]*){0,4}\s(?:Ltd|Limited|plc|SAS|SA|GmbH|BV|NV|AB|Sp\. z o\.o\.))\b")
+RENT_RE = re.compile(r"(£|€|EUR|GBP)\s?([\d,]+(?:\.\d+)?)\s*(per annum|per year|pa\b|p\.a\.|per month|per quarter)", re.I)
+PRICE_RE = re.compile(r"(offers in excess of|asking price|guide price|price)\s*:?\s*(£|€|EUR|GBP)\s?([\d,]+(?:\.\d+)?)\s*(m\b|million)?", re.I)
+NIY_RE = re.compile(r"net initial yield (?:of )?(\d+(?:\.\d+)?)\s?%", re.I)
+SCHEDULE_ROW = re.compile(r"^(?P<tenant>[A-Z][^\n]{2,60}?)\s+(?P<area>\d{1,3}(?:,\d{3})+)\s+(?P<rent>\d{1,3}(?:,\d{3})+|-)\s+(?:\d{4}|-)\s*$", re.M)
+TENANT_RE = re.compile(r"\b([A-Z][\wÀ-ÿ&\.\-]*(?:\s[A-Z][\wÀ-ÿ&\.\-]*){0,4}\s(?:Ltd|Limited|plc|SAS|SA|S\.A\.|GmbH|BV|B\.V\.|NV|AB|Sp\. z o\.o\.))(?=[\s,.;)]|$)")
 ESG_RE = re.compile(r"(BREEAM[\w\s\-]*?['‘’\"]?(Outstanding|Excellent|Very Good|Good|Pass)['’\"]?|EPC rating [A-G]\+?|DGNB \w+|LEED \w+)", re.I)
 
 
@@ -126,6 +133,9 @@ def extract_with_rules(text: str, file_name: str = "") -> AssetExtraction:
         if idx >= 1:
             out.city = parts[idx - 1]
         ev.append(Evidence(field="postcode", quote=line))
+    elif m := NL_POSTCODE.search(text):
+        out.postcode, out.city, out.country = m.group(1), m.group(2), "Netherlands"
+        ev.append(Evidence(field="postcode", quote=m.group(0)))
     elif m := EU_POSTCODE.search(text):
         out.postcode, out.city = m.group(1), m.group(2)
         ev.append(Evidence(field="postcode", quote=m.group(0)))
@@ -143,9 +153,24 @@ def extract_with_rules(text: str, file_name: str = "") -> AssetExtraction:
         ev.append(Evidence(field="total_area", quote=m.group(0)))
 
     if m := RENT_RE.search(text):
-        out.passing_rent_annual = to_float(m.group(2))
+        out.passing_rent_amount = to_float(m.group(2))
+        period = m.group(3).lower()
+        out.rent_period = "month" if "month" in period else "quarter" if "quarter" in period else "year"
         out.rent_currency = "GBP" if m.group(1) in ("£", "GBP") else "EUR"
         ev.append(Evidence(field="passing_rent", quote=m.group(0)))
+
+    if m := PRICE_RE.search(text):
+        mult = 1_000_000 if m.group(4) else 1
+        out.asking_price = to_float(m.group(3)) * mult
+        out.price_currency = "GBP" if m.group(2) in ("£", "GBP") else "EUR"
+        basis = m.group(1).lower()
+        out.price_basis = basis if basis != "price" else "asking price"
+        ev.append(Evidence(field="asking_price", quote=m.group(0)))
+    elif re.search(r"price (?:on|upon) (?:application|request)", text, re.I):
+        out.price_basis = "price on application"
+    if m := NIY_RE.search(text):
+        out.stated_niy_pct = float(m.group(1))
+        ev.append(Evidence(field="stated_niy", quote=m.group(0)))
 
     if m := re.search(r"(\d+(?:\.\d+)?)\s?%\s*(vacant|occupied|let)\b", text, re.I):
         pct = float(m.group(1))
@@ -158,6 +183,12 @@ def extract_with_rules(text: str, file_name: str = "") -> AssetExtraction:
         if name not in seen:
             seen.append(name)
     out.main_tenants = seen[:5]
+
+    out.tenancy_schedule = [
+        TenancyLine(tenant=m["tenant"].strip(), area_value=to_float(m["area"]),
+                    annual_rent=None if m["rent"] == "-" else to_float(m["rent"]))
+        for m in SCHEDULE_ROW.finditer(text) if not m["tenant"].lower().startswith("total")
+    ]
 
     esg = [m.group(0).strip() for m in ESG_RE.finditer(text)]
     if esg:

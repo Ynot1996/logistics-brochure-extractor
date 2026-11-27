@@ -6,3 +6,6 @@ assets_export.csv
 # personal interview notes, not for the public repo
 面試講稿.md
 .pytest_cache/
+
+# real agent brochures: third-party copyright, keep local only
+real_brochures/

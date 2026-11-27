@@ -7,6 +7,10 @@ so the extractor has to cope with the kind of variety real agent particulars hav
 2. Lyon (France)   - two-column narrative, sqm, EUR, multi-let with a tenancy schedule.
 3. Duisburg (DE)   - marketing-style teaser, mixed units that DISAGREE, rent "on
                      application", no ESG rating. Built to trigger validation flags.
+4. Venlo (NL)      - single-let XXL box; ERV and asking price sit next to the passing rent
+                     (only one of them is the rent). Two area units that DO agree.
+5. Lodz (PL)       - SCANNED brochure: image-only PDF with no text layer, rent quoted
+                     per month (Polish market convention).
 
 All assets, tenants and agents are invented for demo purposes.
 """
@@ -217,9 +221,109 @@ def duisburg():
     doc.build(s)
 
 
+# ---------------------------------------------------------------- 4. Venlo, Netherlands
+def venlo():
+    doc = SimpleDocTemplate(str(OUT / "04_Venlo_Trade_Port_West_DC3.pdf"), pagesize=A4,
+                            leftMargin=20 * mm, rightMargin=20 * mm, topMargin=18 * mm)
+    blue = colors.HexColor("#00507A")
+    s = [
+        Paragraph("Venlo Trade Port West – DC 3", style("vt", fontName="Helvetica-Bold", fontSize=22, leading=26,
+                                                         textColor=blue)),
+        Paragraph("Edisonstraat 21, 5928 PG Venlo, the Netherlands", BODY),
+        Spacer(1, 8),
+        Paragraph("Executive summary", H2),
+        Paragraph("DC 3 is a 2020-built XXL distribution centre of 54,300 m² GLA (c. 585,000 sq ft) on the Dutch "
+                  "'logistics hotspot' corridor between Rotterdam and the Ruhr. The building is 100% let to "
+                  "<b>Fenwick Electronics Europe B.V.</b> on a triple-net lease expiring in December 2034.", BODY),
+        Spacer(1, 6),
+        kv_table([
+            ["Passing rent", "€3,420,900 per annum (€63.00/m²)"],
+            ["Estimated rental value (ERV)", "€68.00/m² per annum"],
+            ["Asking price", "€68,500,000 (k.k.)"],
+            ["WALT", "8.1 years"],
+            ["Sustainability", "BREEAM-NL 'Outstanding', energy label A++++"],
+            ["Indexation", "Annual CPI (NL), uncapped"],
+        ], header_bg=colors.HexColor("#E3EEF4")),
+        Paragraph("Building", H2),
+    ]
+    for b in ["Clear height 12.2 m", "64 loading docks", "Mezzanine 4,800 m² (included in GLA)",
+              "Rooftop PV 3.4 MWp", "Freehold (eigendom)"]:
+        s.append(Paragraph("&bull; " + b, BODY))
+    s += [Spacer(1, 16), Paragraph("Fictional brochure produced for a data-extraction demo. "
+                                   "Agent: Van Dijk & Hoekstra Bedrijfshuisvesting.", SMALL)]
+    doc.build(s)
+
+
+def _unicode_fonts() -> tuple[str, str]:
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    candidates = [
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        ("/Library/Fonts/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf"),
+        ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+        ("C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/arialbd.ttf"),
+    ]
+    for regular, bold in candidates:
+        if Path(regular).exists() and Path(bold).exists():
+            pdfmetrics.registerFont(TTFont("Uni", regular))
+            pdfmetrics.registerFont(TTFont("Uni-Bold", bold))
+            return "Uni", "Uni-Bold"
+    return "Helvetica", "Helvetica-Bold"
+
+
+# ---------------------------------------------------------------- 5. Lodz, Poland (scanned)
+def lodz():
+    """Build a normal PDF, rasterise it, then wrap the image in a new PDF: no text layer."""
+    import io
+
+    import pypdfium2 as pdfium
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    # Helvetica has no Polish glyphs (Ł, ż); use a Unicode TTF when one is available.
+    font, bold = _unicode_fonts()
+    h1 = ParagraphStyle("PLH1", parent=H1, fontName=bold)
+    h2 = ParagraphStyle("PLH2", parent=H2, fontName=bold)
+    body = ParagraphStyle("PLBody", parent=BODY, fontName=font)
+    small = ParagraphStyle("PLSmall", parent=SMALL, fontName=font)
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=22 * mm, rightMargin=22 * mm, topMargin=22 * mm)
+    s = [
+        Paragraph("Łódź East Logistics Park – Hall B", h1),
+        Paragraph("ul. Logistyczna 8, 95-100 Zgierz (Łódź agglomeration), Poland", body),
+        Spacer(1, 8),
+        Paragraph("Investment highlights", h2),
+        Paragraph("Hall B offers 31,200 sqm of GLA and is 92% let to two tenants: "
+                  "Polmarket Dystrybucja Sp. z o.o. and NordCargo Polska S.A. "
+                  "Current passing rent: EUR 117,686 per month (headline EUR 4.10 / sqm / month).", body),
+        Spacer(1, 6),
+        kv_table([[Paragraph(a, body), Paragraph(b, body)] for a, b in [
+            ["Vacant unit", "2,496 sqm (8%)"],
+            ["Certification", "BREEAM 'Very Good'"],
+            ["Clear height", "11 m"],
+            ["Docks", "28"],
+            ["Title", "Perpetual usufruct (użytkowanie wieczyste)"],
+        ]]),
+        Spacer(1, 16),
+        Paragraph("Fictional brochure produced for a data-extraction demo. Agent: Nowak Industrial Advisory.", small),
+    ]
+    doc.build(s)
+
+    page = pdfium.PdfDocument(buf.getvalue())[0]
+    img = page.render(scale=2).to_pil().convert("L")      # greyscale, like a photocopy
+    img = img.rotate(0.6, expand=False, fillcolor=255)      # slightly skewed scan
+    out = canvas.Canvas(str(OUT / "05_Lodz_East_Logistics_Park_SCANNED.pdf"), pagesize=A4)
+    w, h = A4
+    out.drawImage(ImageReader(img), 0, 0, width=w, height=h)
+    out.save()
+
+
 if __name__ == "__main__":
     corby()
     lyon()
     duisburg()
+    venlo()
+    lodz()
     for p in sorted(OUT.glob("*.pdf")):
         print("wrote", p)
