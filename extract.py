@@ -47,6 +47,8 @@ Rules:
 - For every non-null field add one evidence item with a short quote copied character-for-character from the document.
 - If the document contradicts itself (e.g. two different areas), pick the figure in the most formal place
   (schedule/table > headline > marketing copy) and describe the conflict in notes.
+- asking_price is the quoted price for the asset (e.g. "offers in excess of £29.55m" -> 29550000, price_basis
+  "offers in excess of"). stated_niy_pct is the yield as printed; never compute it yourself.
 - If there is a tenancy schedule table, copy its rows into tenancy_schedule (including vacant rows).
 - Text may come from a multi-column layout, so sentences can be interleaved with table rows. Read carefully."""
 
@@ -96,6 +98,8 @@ UK_POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?\s\d[A-Z]{2})\b")
 NL_POSTCODE = re.compile(r"\b(\d{4}\s[A-Z]{2})\s+([A-Z][a-z]+)")
 EU_POSTCODE = re.compile(r"\b(\d{5})\s+([A-ZÀ-Ý][\wÀ-ÿ\-]+)")
 RENT_RE = re.compile(r"(£|€|EUR|GBP)\s?([\d,]+(?:\.\d+)?)\s*(per annum|per year|pa\b|p\.a\.|per month|per quarter)", re.I)
+PRICE_RE = re.compile(r"(offers in excess of|asking price|guide price|price)\s*:?\s*(£|€|EUR|GBP)\s?([\d,]+(?:\.\d+)?)\s*(m\b|million)?", re.I)
+NIY_RE = re.compile(r"net initial yield (?:of )?(\d+(?:\.\d+)?)\s?%", re.I)
 SCHEDULE_ROW = re.compile(r"^(?P<tenant>[A-Z][^\n]{2,60}?)\s+(?P<area>\d{1,3}(?:,\d{3})+)\s+(?P<rent>\d{1,3}(?:,\d{3})+|-)\s+(?:\d{4}|-)\s*$", re.M)
 TENANT_RE = re.compile(r"\b([A-Z][\wÀ-ÿ&\.\-]*(?:\s[A-Z][\wÀ-ÿ&\.\-]*){0,4}\s(?:Ltd|Limited|plc|SAS|SA|S\.A\.|GmbH|BV|B\.V\.|NV|AB|Sp\. z o\.o\.))(?=[\s,.;)]|$)")
 ESG_RE = re.compile(r"(BREEAM[\w\s\-]*?['‘’\"]?(Outstanding|Excellent|Very Good|Good|Pass)['’\"]?|EPC rating [A-G]\+?|DGNB \w+|LEED \w+)", re.I)
@@ -154,6 +158,19 @@ def extract_with_rules(text: str, file_name: str = "") -> AssetExtraction:
         out.rent_period = "month" if "month" in period else "quarter" if "quarter" in period else "year"
         out.rent_currency = "GBP" if m.group(1) in ("£", "GBP") else "EUR"
         ev.append(Evidence(field="passing_rent", quote=m.group(0)))
+
+    if m := PRICE_RE.search(text):
+        mult = 1_000_000 if m.group(4) else 1
+        out.asking_price = to_float(m.group(3)) * mult
+        out.price_currency = "GBP" if m.group(2) in ("£", "GBP") else "EUR"
+        basis = m.group(1).lower()
+        out.price_basis = basis if basis != "price" else "asking price"
+        ev.append(Evidence(field="asking_price", quote=m.group(0)))
+    elif re.search(r"price (?:on|upon) (?:application|request)", text, re.I):
+        out.price_basis = "price on application"
+    if m := NIY_RE.search(text):
+        out.stated_niy_pct = float(m.group(1))
+        ev.append(Evidence(field="stated_niy", quote=m.group(0)))
 
     if m := re.search(r"(\d+(?:\.\d+)?)\s?%\s*(vacant|occupied|let)\b", text, re.I):
         pct = float(m.group(1))

@@ -64,21 +64,31 @@ with tab_extract:
         badge = "✅ OK" if rec.status == "OK" else "⚠️ Needs review"
         with st.expander(f"{badge} — {rec.asset_name or name}  ·  completeness {rec.completeness_pct:.0f}%",
                          expanded=True):
-            m = st.columns(4)
-            rent = (f"{rec.rent_currency} {rec.passing_rent_annual:,.0f}" if rec.passing_rent_annual else "—")
+            sym = {"GBP": "£", "EUR": "€"}
+            money = lambda v, cur: f"{sym.get(cur, (cur or '') + ' ')}{v / 1e6:,.2f}m"
             cards = [
                 ("Location", rec.city or "—", rec.postcode or "no postcode"),
                 ("Total area", f"{rec.area_sqm:,.0f} sqm" if rec.area_sqm else "—",
                  f"{rec.area_sqft:,.0f} sq ft (reported in {rec.area_unit_reported})" if rec.area_sqft else ""),
-                ("Passing rent p.a.", rent,
+                ("Vacancy", f"{rec.vacancy_rate_pct:.0f}%" if rec.vacancy_rate_pct is not None else "—", ""),
+                ("Passing rent p.a.",
+                 money(rec.passing_rent_annual, rec.rent_currency) if rec.passing_rent_annual else "—",
                  (f"€{rec.rent_eur_per_sqm:,.0f} / sqm / yr on let area" if rec.rent_eur_per_sqm else "")
                  + (f" · quoted per {rec.rent_period_reported}" if rec.rent_period_reported not in (None, "year") else "")),
-                ("Vacancy", f"{rec.vacancy_rate_pct:.0f}%" if rec.vacancy_rate_pct is not None else "—", ""),
+                ("Asking price",
+                 money(rec.asking_price, rec.price_currency) if rec.asking_price else
+                 ("POA" if rec.price_basis == "price on application" else "—"),
+                 (rec.price_basis or "") + (f" · €{rec.price_eur_per_sqm:,.0f} / sqm" if rec.price_eur_per_sqm else "")),
+                ("Net initial yield",
+                 f"{rec.stated_niy_pct:.2f}%" if rec.stated_niy_pct is not None else "—",
+                 f"recalculated from rent and price: {rec.calculated_niy_pct:.2f}%"
+                 if rec.calculated_niy_pct is not None else ""),
             ]
-            for col, (label, value, sub) in zip(m, cards):
-                col.metric(label, value)
-                if sub:
-                    col.caption(sub)
+            for row in (cards[:3], cards[3:]):
+                for col, (label, value, sub) in zip(st.columns(3), row):
+                    col.metric(label, value)
+                    if sub:
+                        col.caption(sub)
             st.write(f"**Tenants:** {', '.join(rec.main_tenants) or '—'}   ·   **ESG:** {rec.esg_rating or '—'}")
 
             left, right = st.columns(2)
@@ -114,17 +124,22 @@ with tab_db:
                     "extracted values (sq ft is recalculated from sqm).")
         show = ["id", "reviewed", "status", "method", "file_name", "asset_name", "city", "postcode", "country",
                 "area_sqm", "area_sqft", "passing_rent_annual", "rent_currency", "rent_eur_per_sqm",
-                "vacancy_rate_pct", "main_tenants", "esg_rating", "completeness_pct", "flag_count"]
+                "vacancy_rate_pct", "main_tenants", "esg_rating", "asking_price", "price_currency",
+                "stated_niy_pct", "calculated_niy_pct", "price_eur_per_sqm", "completeness_pct", "flag_count"]
         view = df[show].copy()
         view["reviewed"] = view["reviewed"].astype(bool)
         edited = st.data_editor(
             view, hide_index=True, width="stretch",
-            disabled=["id", "status", "method", "file_name", "area_sqft", "rent_eur_per_sqm",
+            disabled=["id", "status", "method", "file_name", "area_sqft", "rent_eur_per_sqm", "price_currency",
+                      "calculated_niy_pct", "price_eur_per_sqm",
                       "completeness_pct", "flag_count", "country", "rent_currency"],
             column_config={
                 "area_sqm": st.column_config.NumberColumn(format="%.0f"),
                 "area_sqft": st.column_config.NumberColumn(format="%.0f"),
                 "passing_rent_annual": st.column_config.NumberColumn(format="%.0f"),
+                "asking_price": st.column_config.NumberColumn(format="%.0f"),
+                "stated_niy_pct": st.column_config.NumberColumn("NIY stated %", format="%.2f"),
+                "calculated_niy_pct": st.column_config.NumberColumn("NIY calc. %", format="%.2f"),
                 "vacancy_rate_pct": st.column_config.NumberColumn(min_value=0, max_value=100),
             },
         )
@@ -156,7 +171,7 @@ with tab_cmp:
         st.info("Extract the brochures with both methods to compare them here.")
     else:
         fields = ["asset_name", "city", "postcode", "area_sqm", "passing_rent_annual", "rent_currency",
-                  "vacancy_rate_pct", "main_tenants", "esg_rating", "status"]
+                  "vacancy_rate_pct", "main_tenants", "esg_rating", "asking_price", "stated_niy_pct", "status"]
         long = df.drop_duplicates(["file_sha256", "method"]).melt(
             id_vars=["file_name", "method"], value_vars=fields, var_name="field")
         wide = long.pivot_table(index=["file_name", "field"], columns="method", values="value",

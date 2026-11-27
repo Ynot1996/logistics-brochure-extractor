@@ -21,7 +21,9 @@ PDF ──► pdfplumber text ──► Claude (Pydantic structured output) ─�
 | 5. Review | `app.py` | Analyst edits values and ticks *reviewed*; CSV export; rent/sqm chart; list of open flags; side-by-side Claude vs rules comparison and the golden-set accuracy report |
 
 Extracted fields: asset name, city, postcode, country, total area (normalised to **both sqm and sq ft**),
-passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants, ESG rating.
+passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants, ESG rating, **asking price**
+(with its basis, e.g. "offers in excess of" or "price on application", and EUR/sqm capital value) and the
+**stated net initial yield**.
 
 ### Validation checks (`validate.py`)
 
@@ -37,7 +39,12 @@ passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants
 8. **Tenancy schedule reconciliation**: when a brochure has a tenancy table, its rows must add up to the headline
    total area and passing rent (2 % tolerance), the vacant rows must match the stated vacancy, and every tenant in
    the table must appear in the tenant list. This catches a row that was dropped or mis-read.
-9. **Hallucination guard**: each evidence quote from the LLM must actually appear in the PDF text.
+9. **Price and yield**: the net initial yield is recalculated from rent and price,
+   `NIY = rent / (price x (1 + purchaser's costs))`, with a per-country costs assumption (UK 6.8 %, NL 10.5 %, ...).
+   A gap of more than 0.15 percentage points against the brochure's stated NIY is flagged, as are implausible
+   capital values (e.g. "£29.55m" read as 29.55). On a real JLL brochure (rent £1,655,940, offers over £29.55m)
+   the recalculated 5.25 % matches the stated 5.25 %.
+10. **Hallucination guard**: each evidence quote from the LLM must actually appear in the PDF text.
    For scanned PDFs there is no text to check against, so the record is always sent to review.
 
 A record is `OK` only with zero errors/warnings; otherwise `Needs review`.
@@ -65,17 +72,18 @@ Latest offline run (`docs/eval_report.md`):
 
 | Field | rules |
 |---|---|
+| asking price, stated NIY | 5/5 each |
 | asset_name, postcode, rent, currency, ESG | 4/5 each |
 | city, area, vacancy | 3/5 each |
 | country, tenants | 2/5 each |
-| **Overall** | **66%** (0% on the scanned Łódź brochure) |
+| **Overall** | **72%** (only the null fields "right" on the scanned Łódź brochure) |
 
 With `ANTHROPIC_API_KEY` set, `python evaluate.py` adds a `claude` column next to it.
 
 ## Tests and CI
 
-`pytest` (23 tests) covers the validation rules, rent annualisation, tenancy-schedule reconciliation,
-scanned-PDF routing, SQLite upsert/review and schema migration, and a regression check on the rule-based baseline. GitHub Actions runs the tests and the offline eval on every push (no API key needed).
+`pytest` (30 tests) covers the validation rules, rent annualisation, tenancy-schedule reconciliation,
+price/yield reconciliation, scanned-PDF routing, SQLite upsert/review and schema migration, and a regression check on the rule-based baseline. GitHub Actions runs the tests and the offline eval on every push (no API key needed).
 
 ## Run it
 

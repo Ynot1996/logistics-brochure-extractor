@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS assets (
     vacancy_rate_pct REAL CHECK (vacancy_rate_pct IS NULL OR vacancy_rate_pct BETWEEN 0 AND 100),
     main_tenants TEXT,
     esg_rating TEXT,
+    asking_price REAL,
+    price_currency TEXT,
+    price_basis TEXT,
+    asking_price_eur REAL,
+    price_eur_per_sqm REAL,
+    stated_niy_pct REAL,
+    calculated_niy_pct REAL,
     completeness_pct REAL,
     status TEXT,
     flag_count INTEGER,
@@ -45,11 +52,12 @@ CREATE TABLE IF NOT EXISTS assets (
 COLUMNS = ["file_name", "file_sha256", "method", "model", "extracted_at", "asset_name", "city", "postcode",
            "country", "area_sqm", "area_sqft", "area_unit_reported", "passing_rent_annual", "rent_period_reported", "rent_currency",
            "passing_rent_eur", "rent_eur_per_sqm", "vacancy_rate_pct", "main_tenants", "esg_rating",
+           "asking_price", "price_currency", "price_basis", "asking_price_eur", "price_eur_per_sqm", "stated_niy_pct", "calculated_niy_pct",
            "completeness_pct", "status", "flag_count", "flags_json", "evidence_json"]
 
 
 # Columns added after v1; ALTER TABLE keeps databases created by older versions working.
-MIGRATIONS = {"rent_period_reported": "TEXT"}
+MIGRATIONS = {"rent_period_reported": "TEXT", "asking_price": "REAL", "price_currency": "TEXT", "price_basis": "TEXT", "asking_price_eur": "REAL", "price_eur_per_sqm": "REAL", "stated_niy_pct": "REAL", "calculated_niy_pct": "REAL"}
 
 
 def connect(path: Path = DB_PATH) -> sqlite3.Connection:
@@ -84,7 +92,7 @@ def load(path: Path = DB_PATH) -> pd.DataFrame:
 def save_review(df: pd.DataFrame, path: Path = DB_PATH) -> None:
     """Write analyst corrections back (only the editable business fields)."""
     editable = ["asset_name", "city", "postcode", "area_sqm", "passing_rent_annual", "vacancy_rate_pct",
-                "main_tenants", "esg_rating", "reviewed"]
+                "main_tenants", "esg_rating", "asking_price", "stated_niy_pct", "reviewed"]
     with connect(path) as con:
         for _, r in df.iterrows():
             vals = {c: (None if pd.isna(r[c]) else r[c]) for c in editable}

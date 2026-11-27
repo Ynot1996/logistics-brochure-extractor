@@ -14,7 +14,9 @@ def test_rules_baseline_accuracy_does_not_regress():
 def test_rules_cannot_read_scanned_pdf():
     # Documents the limitation that motivates sending the PDF itself to Claude.
     res = evaluate.run("rules")
-    assert evaluate.accuracy({SCANNED: res[SCANNED]}) == 0
+    truth = evaluate.json.loads(evaluate.GOLDEN.read_text(encoding="utf-8"))[SCANNED]
+    stated = [f for f in evaluate.FIELDS if truth.get(f if f != "esg_rating" else "esg_keywords") is not None]
+    assert stated and not any(res[SCANNED][f] for f in stated)
 
 
 def test_scorer_tenants():

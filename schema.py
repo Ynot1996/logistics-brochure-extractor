@@ -39,6 +39,14 @@ class AssetExtraction(BaseModel):
                                                                                        "passing_rent_amount covers.")
     rent_currency: Optional[Literal["EUR", "GBP", "PLN", "SEK", "DKK", "CZK", "CHF"]] = None
 
+    asking_price: Optional[float] = Field(None, description="Quoted price for the asset as a number, e.g. "
+                                                            "41500000 for 'offers in excess of £41.5m'. Null if not stated.")
+    price_currency: Optional[Literal["EUR", "GBP", "PLN", "SEK", "DKK", "CZK", "CHF"]] = None
+    price_basis: Optional[Literal["offers in excess of", "asking price", "guide price", "price on application"]] = \
+        Field(None, description="How the price is quoted. 'price on application' when no figure is given.")
+    stated_niy_pct: Optional[float] = Field(None, description="Net initial yield in % exactly as stated in the "
+                                                              "document (e.g. 5.25). Do not calculate it.")
+
     vacancy_rate_pct: Optional[float] = Field(None, description="Vacancy as % of area (0-100). "
                                                                 "Derive as 100 - occupancy if only occupancy is stated.")
     main_tenants: List[str] = Field(default_factory=list, description="Tenant names. For undisclosed tenants use "
@@ -85,6 +93,14 @@ class AssetRecord(BaseModel):
     vacancy_rate_pct: Optional[float] = None
     main_tenants: List[str] = Field(default_factory=list)
     esg_rating: Optional[str] = None
+
+    asking_price: Optional[float] = None
+    price_currency: Optional[str] = None
+    price_basis: Optional[str] = None
+    asking_price_eur: Optional[float] = None
+    price_eur_per_sqm: Optional[float] = None
+    stated_niy_pct: Optional[float] = None
+    calculated_niy_pct: Optional[float] = None
 
     completeness_pct: float = 0.0
     status: Literal["OK", "Needs review"] = "Needs review"

@@ -14,7 +14,7 @@ SCHEDULE = [
 def run(**kw):
     base = dict(asset_name="Bâtiment C", city="Lyon", postcode="69124", country="France",
                 total_area_value=42850, total_area_unit="sqm", passing_rent_amount=2041200, rent_period="year",
-                rent_currency="EUR", vacancy_rate_pct=14.96,
+                rent_currency="EUR", asking_price=38_750_000, price_currency="EUR", stated_niy_pct=4.9, vacancy_rate_pct=14.96,
                 main_tenants=["Transports Mercier SAS", "BioNord Pharma Logistique"],
                 tenancy_schedule=SCHEDULE, esg_rating="BREEAM Excellent")
     base.update(kw)

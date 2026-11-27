@@ -10,7 +10,9 @@
 | vacancy_rate_pct | 3/5 |
 | main_tenants | 2/5 |
 | esg_rating | 4/5 |
-| **Overall** | **66%** |
+| asking_price | 5/5 |
+| stated_niy_pct | 5/5 |
+| **Overall** | **72%** |
 
 Misses:
 - `rules` · 02_Parc_Logistique_Lyon_Saint_Exupery.pdf: city, country, main_tenants

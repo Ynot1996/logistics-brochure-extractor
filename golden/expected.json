@@ -15,7 +15,9 @@
       "BREEAM",
       "Very Good",
       "EPC"
-    ]
+    ],
+    "asking_price": 41500000,
+    "stated_niy_pct": 5.15
   },
   "02_Parc_Logistique_Lyon_Saint_Exupery.pdf": {
     "asset_name": "Parc Logistique Lyon-Saint-Exupéry – Bâtiment C",
@@ -33,7 +35,9 @@
     "esg_keywords": [
       "BREEAM",
       "Excellent"
-    ]
+    ],
+    "asking_price": null,
+    "stated_niy_pct": 4.9
   },
   "03_RheinRuhr_LastMile_Hub_Duisburg.pdf": {
     "asset_name": "Rhein-Ruhr Last-Mile Hub",
@@ -48,7 +52,9 @@
       "[undisclosed]",
       "Kessler Kühllogistik GmbH"
     ],
-    "esg_keywords": null
+    "esg_keywords": null,
+    "asking_price": null,
+    "stated_niy_pct": null
   },
   "04_Venlo_Trade_Port_West_DC3.pdf": {
     "asset_name": "Venlo Trade Port West – DC 3",
@@ -65,7 +71,9 @@
     "esg_keywords": [
       "BREEAM",
       "Outstanding"
-    ]
+    ],
+    "asking_price": 68500000,
+    "stated_niy_pct": null
   },
   "05_Lodz_East_Logistics_Park_SCANNED.pdf": {
     "asset_name": "Łódź East Logistics Park – Hall B",
@@ -83,6 +91,8 @@
     "esg_keywords": [
       "BREEAM",
       "Very Good"
-    ]
+    ],
+    "asking_price": null,
+    "stated_niy_pct": null
   }
 }

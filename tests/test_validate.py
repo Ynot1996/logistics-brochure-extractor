@@ -8,7 +8,7 @@ TEXT = ("--- page 1 ---\nAcme Logistics Park, 69124 Lyon, France. Total lettable
 def run(**kw):
     base = dict(asset_name="Acme Logistics Park", city="Lyon", postcode="69124", country="France",
                 total_area_value=42850, total_area_unit="sqm", passing_rent_amount=2041200, rent_period="year",
-                rent_currency="EUR",
+                rent_currency="EUR", asking_price=38_750_000, price_currency="EUR", stated_niy_pct=4.9,
                 vacancy_rate_pct=0, main_tenants=["Transports Mercier SAS"], esg_rating="BREEAM Excellent")
     base.update(kw)
     return validate(AssetExtraction(**base), TEXT, file_name="x.pdf", file_sha256="0", method="test")

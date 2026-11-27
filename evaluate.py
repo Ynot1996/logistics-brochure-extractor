@@ -22,7 +22,7 @@ ROOT = Path(__file__).parent
 GOLDEN = ROOT / "golden" / "expected.json"
 PDF_DIR = ROOT / "sample_pdfs"
 FIELDS = ["asset_name", "city", "postcode", "country", "area_sqm", "passing_rent_annual",
-          "rent_currency", "vacancy_rate_pct", "main_tenants", "esg_rating"]
+          "rent_currency", "vacancy_rate_pct", "main_tenants", "esg_rating", "asking_price", "stated_niy_pct"]
 NUM_TOL = 0.01
 
 
@@ -56,7 +56,7 @@ def field_correct(field: str, rec: AssetRecord, truth: dict) -> bool:
         kws = truth["esg_keywords"]
         return got is None if kws is None else bool(got) and all(_norm(k) in _norm(got) for k in kws)
     exp = truth[field]
-    if field in ("area_sqm", "passing_rent_annual", "vacancy_rate_pct"):
+    if field in ("area_sqm", "passing_rent_annual", "vacancy_rate_pct", "asking_price", "stated_niy_pct"):
         return _num_ok(got, exp)
     if field == "main_tenants":
         return _tenants_ok(got, exp)
