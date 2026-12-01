@@ -2,7 +2,9 @@
 from schema import AssetExtraction, TenancyLine
 from validate import validate
 
-TEXT = "--- page 1 ---\n" + "Logistics park in Lyon, total lettable area 42,850 m2, multi-let. " * 5
+TEXT = "--- page 1 ---\n" + ("Bâtiment C, logistics park in Lyon 69124, total lettable area 42,850 m2, multi-let to "
+                            "Transports Mercier SAS and BioNord Pharma Logistique. 85% occupied. Rent EUR 2,041,200 "
+                            "per year. Price EUR 38,750,000, net initial yield 4.9%. BREEAM Excellent. ") * 5
 
 SCHEDULE = [
     TenancyLine(tenant="Transports Mercier SAS", area_value=25720, annual_rent=1286000),

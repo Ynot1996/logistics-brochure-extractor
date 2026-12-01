@@ -15,6 +15,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+import evaluate
+import robustness
 import storage
 from extract import DEFAULT_MODEL
 from pipeline import process
@@ -22,6 +24,7 @@ from pipeline import process
 ROOT = Path(__file__).parent
 SAMPLES = ROOT / "sample_pdfs"
 SEV_ICON = {"error": "🔴", "warning": "🟠", "info": "🔵"}
+CHECK_ICON = {"verified": "✅", "derived": "🧮", "mismatch": "❌", "missing": "▫️", "manual": "👁️"}
 CLAUDE_RUNS_PER_SESSION = 15  # protects the server-side API key on a public URL
 
 st.set_page_config(page_title="Logistics Brochure Extractor", page_icon="🏭", layout="wide",
@@ -75,6 +78,12 @@ st.markdown("""
 
 .badge { display:inline-block; border-radius:999px; padding:.15rem .65rem; font-size:.8rem; font-weight:600; }
 .badge.ok { background:#e6f4ea; color:#1e6b34; } .badge.rev { background:#fff4e0; color:#8a5300; }
+.badge.src { background:#e8f0fb; color:#1d4f7c; }
+.layers { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:.75rem; margin:.4rem 0 1.2rem; }
+.layer { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:10px;
+         padding:.75rem .9rem; }
+.layer b { color:var(--ink); display:block; margin-bottom:.2rem; }
+.layer span { color:var(--muted); font-size:.85rem; line-height:1.4; }
 .meta { color:var(--muted); font-size:.9rem; margin:.2rem 0 .6rem; }
 .flag { padding:.35rem 0; border-bottom:1px solid var(--line); font-size:.92rem; line-height:1.45; }
 .flag:last-child { border-bottom:none; }
@@ -92,6 +101,7 @@ div[data-testid="stMetric"] { background:var(--card); border:1px solid var(--lin
   .hero p { font-size:.9rem; }
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap:.5rem; }
   .card { padding:.65rem .7rem; }
+  .layers { grid-template-columns: 1fr; gap:.5rem; }
   .card .val { font-size:1.05rem; }
   .card .sub { font-size:.72rem; }
   div[data-testid="stTabs"] button[role="tab"] p { font-size:.88rem; }
@@ -132,7 +142,7 @@ with st.sidebar:
 api_key = SERVER_KEY or user_key
 claude_ok = bool(api_key)
 
-tab_extract, tab_db, tab_cmp = st.tabs(["📄 Extract", "🗂️ Database", "⚖️ Compare"])
+tab_extract, tab_db, tab_cmp = st.tabs(["📄 Extract", "🗂️ Database", "✅ Data quality"])
 
 
 # ---------------------------------------------------------------- rendering helpers
@@ -151,7 +161,10 @@ def render_record(rec, text: str) -> None:
     title = f"{'✅' if ok else '⚠️'} {rec.asset_name or rec.file_name}"
     with st.expander(title, expanded=True):
         badge = '<span class="badge ok">OK</span>' if ok else '<span class="badge rev">Needs review</span>'
-        st.markdown(f'{badge} <span class="meta">&nbsp;{html.escape(rec.file_name)} · '
+        checks = [c for c in rec.field_checks if c.status != "missing"]
+        traced = sum(c.status in ("verified", "derived") for c in checks)
+        st.markdown(f'{badge} <span class="badge src">🔎 {traced}/{len(checks)} values traced to the PDF</span>'
+                    f' <span class="meta">&nbsp;{html.escape(rec.file_name)} · '
                     f'{"Claude" if rec.method == "claude" else "rule-based"} · '
                     f'completeness {rec.completeness_pct:.0f}%</span>', unsafe_allow_html=True)
         rent_sub = (f"€{rec.rent_eur_per_sqm:,.0f} / sqm / yr on let area" if rec.rent_eur_per_sqm else "") + \
@@ -174,8 +187,18 @@ def render_record(rec, text: str) -> None:
         ]
         st.markdown(f'<div class="cards">{"".join(cards)}</div>', unsafe_allow_html=True)
 
-        flags, evidence, raw = st.tabs([f"Validation flags ({len(rec.flags)})",
-                                        f"Evidence ({len(rec.evidence)})", "Raw PDF text"])
+        n_issues = sum(f.severity != "info" for f in rec.flags)
+        src_tab, flags, evidence, raw = st.tabs([f"🔎 Source {traced}/{len(checks)}", f"Flags {n_issues}",
+                                                 "Evidence", "Text"])
+        with src_tab:
+            st.dataframe(pd.DataFrame([{"": CHECK_ICON[c.status], "field": c.field,
+                                        "value / reason": c.detail, "status": c.status, "source quote": c.source}
+                                       for c in rec.field_checks]),
+                         hide_index=True, width="stretch",
+                         column_config={"": st.column_config.TextColumn(width=40)})
+            st.caption("Every value is matched back to the PDF independently of the extractor: numbers must appear "
+                       "in their quote (formats such as 1.234,5 and £41.5m are understood), names must appear in "
+                       "the text. ❌ mismatch = possible mis-read or hallucination, sent to review.")
         with flags:
             if not rec.flags:
                 st.write("No issues found.")
@@ -290,8 +313,8 @@ with tab_db:
         )
         b1, b2 = st.columns(2)
         if b1.button("💾 Save review", width="stretch"):
-            storage.save_review(edited, DB)
-            st.success("Saved.")
+            n = storage.save_review(edited, DB)
+            st.toast(f"Saved. {n} change(s) written to the audit trail.")
             st.rerun()
         b2.download_button("⬇️ Export CSV", df.drop(columns=["flags_json", "evidence_json"]).to_csv(index=False),
                            file_name="logistics_assets.csv", mime="text/csv", width="stretch")
@@ -310,8 +333,84 @@ with tab_db:
         else:
             st.caption("No open warnings or errors.")
 
+        st.markdown("##### Audit trail")
+        edits = storage.load_edits(DB)
+        if edits.empty:
+            st.caption("No analyst edits yet. Every corrected value is logged here with its original value and time, "
+                       "so nothing in the database is changed without a trace.")
+        else:
+            st.dataframe(edits, hide_index=True, width="stretch")
+
 # ---------------------------------------------------------------- compare tab
+@st.cache_data(show_spinner=False)
+def robustness_rows() -> list[dict]:
+    return robustness.run()
+
+
+@st.cache_data(show_spinner=False)
+def golden_eval(method: str, key_hint: str) -> dict:
+    return evaluate.run(method)
+
+
 with tab_cmp:
+    st.markdown("##### How each value is made trustworthy")
+    st.markdown("""<div class="layers">
+      <div class="layer"><b>1 · Typed schema</b><span>Claude must return a Pydantic object: values as stated,
+        units, currency, rent period, plus a verbatim quote per field. No free text.</span></div>
+      <div class="layer"><b>2 · Source grounding</b><span>Every number must appear in its quote, every name in the
+        PDF text, the currency must match. Checked by code, not by the model.</span></div>
+      <div class="layer"><b>3 · Business rules</b><span>Units, plausibility ranges, tenancy schedule totals, NIY
+        recalculated from rent and price, postcode formats.</span></div>
+      <div class="layer"><b>4 · Measured accuracy</b><span>Hand-labelled golden set scored field by field, and an
+        error-injection test that proves the checks fire. Both run in CI.</span></div>
+      <div class="layer"><b>5 · Human review</b><span>Anything flagged is "Needs review"; analyst edits are logged
+        old → new in an audit trail.</span></div>
+    </div>""", unsafe_allow_html=True)
+
+    st.markdown("##### Does the validator catch real mistakes?")
+    rows = robustness_rows()
+    caught, wo = sum(r["caught"] for r in rows), sum(r["caught_without_grounding"] for r in rows)
+    m1, m2, m3 = st.columns(3)
+    m1.markdown(card("Injected errors caught", f"{caught}/{len(rows)}", "record sent to review, right field flagged"),
+                unsafe_allow_html=True)
+    m2.markdown(card("Without source grounding", f"{wo}/{len(rows)}", "what layer 2 adds"), unsafe_allow_html=True)
+    m3.markdown(card("Error types", f"{len(robustness.MUTATIONS)}", "on 2 brochures known to be correct"),
+                unsafe_allow_html=True)
+    st.dataframe(pd.DataFrame([{"injected error": r["error"], "cause": r["cause"], "brochure": r["doc"][3:-4],
+                                "caught": "✅" if r["caught"] else "❌",
+                                "w/o grounding": "✅" if r["caught_without_grounding"] else "❌",
+                                "flagged": ", ".join(r["flags"])} for r in rows]),
+                 hide_index=True, width="stretch", height=280)
+
+    st.markdown("##### Accuracy on the hand-labelled golden set")
+    st.caption("5 brochures x 12 fields, labelled by hand. Numbers within 1 %, a null only counts as correct when the "
+               "brochure really does not state the value, tenant lists must match exactly.")
+    run_claude = False
+    if SERVER_KEY:
+        run_claude = st.button("▶ Score Claude on the golden set now (5 API calls)", width="stretch")
+    results = {"rules": golden_eval("rules", "")}
+    if SERVER_KEY and (run_claude or "golden_claude" in st.session_state):
+        if run_claude and "golden_claude" not in st.session_state:
+            if st.session_state.claude_runs + 5 > CLAUDE_RUNS_PER_SESSION:
+                st.warning("Demo limit reached for this visit.")
+            else:
+                with st.spinner("Claude is reading the 5 brochures …"):
+                    try:
+                        st.session_state.golden_claude = evaluate.run("claude", api_key=SERVER_KEY)
+                        st.session_state.claude_runs += 5
+                    except Exception as e:
+                        st.error(f"Claude evaluation failed: {e}")
+        if "golden_claude" in st.session_state:
+            results["claude"] = st.session_state.golden_claude
+    acc = st.columns(len(results))
+    for col, (m, res) in zip(acc, results.items()):
+        col.markdown(card(f"{'Claude' if m == 'claude' else 'Rule-based'} accuracy", f"{evaluate.accuracy(res):.0f}%",
+                          f"{sum(v for row in res.values() for v in row.values())}/"
+                          f"{sum(len(row) for row in res.values())} fields correct"), unsafe_allow_html=True)
+    grid = pd.DataFrame({f: {f"{m} · {doc[3:-4]}": "✅" if res[doc][f] else "❌" for m, res in results.items()
+                             for doc in res} for f in evaluate.FIELDS})
+    st.dataframe(grid, width="stretch")
+
     st.markdown("##### Claude vs rule-based, per brochure")
     st.caption("Run the same PDFs with both methods and the differences are highlighted.")
     df = storage.load(DB)
@@ -332,9 +431,3 @@ with tab_cmp:
                                       axis=1), hide_index=True, width="stretch",
                      column_order=["file_name", "field", *methods])
 
-    st.markdown("##### Accuracy on the hand-labelled golden set")
-    report = ROOT / "docs" / "eval_report.md"
-    if report.exists():
-        st.markdown(report.read_text(encoding="utf-8"))
-    else:
-        st.caption("Run `python evaluate.py --out docs/eval_report.md` to generate the report.")

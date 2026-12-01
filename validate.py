@@ -6,6 +6,7 @@ import re
 from datetime import datetime, timezone
 
 from extract import has_text_layer
+from verify import check_fields
 from schema import AssetExtraction, AssetRecord, Flag
 
 SQFT_PER_SQM = 10.763910  # exact: 1 m = 3.28084 ft
@@ -241,6 +242,9 @@ def validate(ex: AssetExtraction, raw_text: str, *, file_name: str, file_sha256:
             hit = sum(w in src for w in words) / max(len(words), 1)
             if hit < 0.9:
                 add(e.field, "warning", f"Evidence quote not found in the PDF text: '{e.quote[:60]}'.")
+
+    # 7. Source grounding: every value must be traceable to the document (verify.py) ---------
+    rec.field_checks = check_fields(ex, raw_text, scanned, add)
 
     for n in ex.notes:
         if "rule-based" not in n.lower():
