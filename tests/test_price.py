@@ -2,7 +2,9 @@
 from schema import AssetExtraction
 from validate import validate
 
-TEXT = "--- page 1 ---\n" + "New build logistics unit in Wolverhampton, 201,265 sq ft GIA, let to a single tenant. " * 4
+TEXT = "--- page 1 ---\n" + ("Unit 1, new build logistics unit in Wolverhampton WV10 6QD, 201,265 sq ft GIA, 100% let to "
+                            "P.J.H. Group Limited at £1,655,940 per annum. EPC A+. Offers in excess of £29.55m, "
+                            "a net initial yield of 5.25%. ") * 4
 
 
 def run(**kw):

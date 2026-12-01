@@ -25,6 +25,25 @@ passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants
 (with its basis, e.g. "offers in excess of" or "price on application", and EUR/sqm capital value) and the
 **stated net initial yield**.
 
+## How data correctness is ensured
+
+An extracted figure is only useful to an investment team if it can be trusted, so correctness is designed in at
+five layers and **measured**, not assumed:
+
+| Layer | What it does | Where |
+|---|---|---|
+| 1. Typed schema | Claude must return a Pydantic object: values *as stated* (unit, currency, rent period kept), plus a verbatim quote per field. No free text, no conversions inside the LLM | `schema.py` |
+| 2. Source grounding | Every number must appear in its evidence quote (or the PDF text), every name (asset, city, postcode, tenant) must appear in the PDF, and the currency in the quote must match. Number formats such as `1.234,5`, `2 041 200` and `£41.5m` are parsed. Each field gets a status: verified / derived / mismatch / missing / manual | `verify.py` |
+| 3. Business rules | Unit conversion, plausibility ranges, tenancy schedule must add up to the headline area and rent, NIY recalculated from rent and price, postcode formats, missing fields | `validate.py` |
+| 4. Measured accuracy | Hand-labelled golden set scored field by field (`evaluate.py`), and an **error-injection test** (`robustness.py`) that corrupts known-correct extractions in 17 realistic ways and checks the right field is flagged: **34/34 caught** (26/34 without layer 2). Both run in CI and fail the build on regression | `evaluate.py`, `robustness.py`, `tests/` |
+| 5. Human review | A record is `OK` only with zero warnings; otherwise *Needs review*. Analyst corrections are written to an `edits` audit table (old value, new value, UTC time) | `storage.py`, `app.py` |
+
+The app shows all of this: a **Source check** tab per brochure (e.g. "11/11 values traced to the PDF"), the audit
+trail under Database, and a **Data quality** tab with the error-injection results and golden-set accuracy (with a
+server API key it can also score Claude on the golden set live). Full latest report: [`docs/eval_report.md`](docs/eval_report.md).
+
+![Data quality tab](docs/screenshot_quality.png)
+
 ### Validation checks (`validate.py`)
 
 1. **Units**: area converted sqm <-> sq ft (1 sqm = 10.76391 sq ft); the reported unit is kept for audit.
@@ -46,6 +65,8 @@ passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants
    the recalculated 5.25 % matches the stated 5.25 %.
 10. **Hallucination guard**: each evidence quote from the LLM must actually appear in the PDF text.
    For scanned PDFs there is no text to check against, so the record is always sent to review.
+11. **Source grounding** (`verify.py`): each extracted value must be found *inside* its quote or the text, so a
+   correct quote with a mis-typed number, or a plausible tenant name that is not in the brochure, is still caught.
 
 A record is `OK` only with zero errors/warnings; otherwise `Needs review`.
 
@@ -82,8 +103,9 @@ With `ANTHROPIC_API_KEY` set, `python evaluate.py` adds a `claude` column next t
 
 ## Tests and CI
 
-`pytest` (30 tests) covers the validation rules, rent annualisation, tenancy-schedule reconciliation,
-price/yield reconciliation, scanned-PDF routing, SQLite upsert/review and schema migration, and a regression check on the rule-based baseline. GitHub Actions runs the tests and the offline eval on every push (no API key needed).
+`pytest` (37 tests) covers source grounding (number formats, currency, hallucinated names), the error-injection
+gate (every injected error must be caught), the review audit trail, the validation rules, rent annualisation, tenancy-schedule reconciliation,
+price/yield reconciliation, scanned-PDF routing, SQLite upsert/review and schema migration, and a regression check on the rule-based baseline. GitHub Actions runs the tests, the offline eval and the error-injection report on every push (no API key needed).
 
 ## Run it
 
@@ -96,6 +118,7 @@ python pipeline.py sample_pdfs/            # batch / CLI mode, writes assets.db 
 python pipeline.py sample_pdfs/ --rules    # offline mode
 python generate_brochures.py               # regenerate the sample PDFs
 python evaluate.py                         # field-level accuracy vs golden set (rules, + Claude if key set)
+python robustness.py                       # error-injection test of the validator
 python -m pytest -q                        # tests
 ```
 

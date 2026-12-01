@@ -67,13 +67,13 @@ def field_correct(field: str, rec: AssetRecord, truth: dict) -> bool:
     return _norm(got) == _norm(exp)
 
 
-def run(method: str) -> dict[str, dict[str, bool]]:
+def run(method: str, api_key: str | None = None) -> dict[str, dict[str, bool]]:
     truth = json.loads(GOLDEN.read_text(encoding="utf-8"))
     results = {}
     for name, t in truth.items():
         data = (PDF_DIR / name).read_bytes()
         text = pdf_to_text(data)
-        ex = (extract_with_claude(text, name, pdf_bytes=data) if method == "claude"
+        ex = (extract_with_claude(text, name, api_key=api_key, pdf_bytes=data) if method == "claude"
               else extract_with_rules(text, name))
         rec = validate(ex, text, file_name=name, file_sha256=sha256(data), method=method)
         results[name] = {f: field_correct(f, rec, t) for f in FIELDS}

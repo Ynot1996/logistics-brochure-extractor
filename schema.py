@@ -70,6 +70,14 @@ class Flag(BaseModel):
     message: str
 
 
+class FieldCheck(BaseModel):
+    """Result of tracing one extracted value back to the source document (see verify.py)."""
+    field: str
+    status: Literal["verified", "derived", "mismatch", "missing", "manual"]
+    detail: str = ""
+    source: str = ""
+
+
 class AssetRecord(BaseModel):
     """Normalised, validated row that goes into the database."""
     file_name: str
@@ -106,4 +114,5 @@ class AssetRecord(BaseModel):
     status: Literal["OK", "Needs review"] = "Needs review"
     flags: List[Flag] = Field(default_factory=list)
     evidence: List[Evidence] = Field(default_factory=list)
+    field_checks: List[FieldCheck] = Field(default_factory=list)
     notes: List[str] = Field(default_factory=list)

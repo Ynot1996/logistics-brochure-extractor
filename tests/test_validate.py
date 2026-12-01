@@ -2,7 +2,8 @@ from schema import AssetExtraction, Evidence
 from validate import validate
 
 TEXT = ("--- page 1 ---\nAcme Logistics Park, 69124 Lyon, France. Total lettable area of 42,850 m2. "
-        "Let to Transports Mercier SAS. Rent EUR 2,041,200 per year. BREEAM Excellent. " * 3)
+        "Let to Transports Mercier SAS. Rent EUR 2,041,200 per year. BREEAM Excellent. "
+        "100% let. Asking price EUR 38,750,000, a net initial yield of 4.9%. " * 3)
 
 
 def run(**kw):
