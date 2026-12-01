@@ -1,4 +1,5 @@
 """SQLite persistence. One row per (file, method) so LLM and rule-based results can be compared."""
+import hashlib
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -168,3 +169,64 @@ def approve(file_sha256: str, method: str, values: dict, path: Path = DB_PATH) -
         row[k] = v
     row["reviewed"] = 1
     return save_review(row, path)
+
+
+def delete(ids, path: Path = DB_PATH) -> int:
+    """Delete records by id (and their audit entries). Returns the number of records removed."""
+    ids = [int(i) for i in ids]
+    if not ids:
+        return 0
+    marks = ", ".join("?" * len(ids))
+    with connect(path) as con:
+        con.execute(f"DELETE FROM edits WHERE asset_id IN ({marks})", ids)
+        return con.execute(f"DELETE FROM assets WHERE id IN ({marks})", ids).rowcount
+
+
+IMPORT_NUMERIC = ["area_sqm", "area_sqft", "passing_rent_annual", "passing_rent_eur", "rent_eur_per_sqm",
+                  "vacancy_rate_pct", "asking_price", "asking_price_eur", "price_eur_per_sqm", "stated_niy_pct",
+                  "calculated_niy_pct", "completeness_pct"]
+
+
+def import_csv(df: pd.DataFrame, path: Path = DB_PATH, source: str = "import.csv") -> int:
+    """Add existing records (e.g. an earlier export, or the team's own deal list) to the database.
+
+    Columns are matched by name to the database columns (an exported CSV round-trips unchanged); unknown columns
+    are ignored. Rows without an extractor are stored as method 'imported'. Imported rows keep their own
+    `reviewed` value, so data the team already trusts can be compared with new extractions. Re-importing the
+    same file updates the rows instead of duplicating them. Returns the number of rows written.
+    """
+    known = [c for c in df.columns if c in COLUMNS or c == "reviewed"]
+    if "asset_name" not in known:
+        raise ValueError("The CSV needs at least an 'asset_name' column.")
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    n = 0
+    with connect(path) as con:
+        for _, r in df[known].iterrows():
+            row = {c: (None if pd.isna(r[c]) else r[c]) for c in known}
+            if not row.get("asset_name"):
+                continue
+            for c in IMPORT_NUMERIC:
+                if row.get(c) is not None:
+                    try:
+                        row[c] = float(str(row[c]).replace(",", ""))
+                    except ValueError:
+                        raise ValueError(f"'{row[c]}' in column {c} is not a number.") from None
+            v = row.get("vacancy_rate_pct")
+            if v is not None and not 0 <= v <= 100:
+                raise ValueError(f"vacancy_rate_pct {v} is outside 0-100 for {row['asset_name']}.")
+            row.setdefault("file_name", source)
+            row["file_name"] = row["file_name"] or source
+            row["method"] = row.get("method") or "imported"
+            row["status"] = row.get("status") or "Imported"
+            row["extracted_at"] = row.get("extracted_at") or now
+            if not row.get("file_sha256"):
+                key = "|".join(str(row.get(c)) for c in ("asset_name", "postcode", "city"))
+                row["file_sha256"] = "import:" + hashlib.sha256(key.encode()).hexdigest()[:16]
+            row["reviewed"] = int(bool(row.get("reviewed") or 0)) if not isinstance(row.get("reviewed"), str) \
+                else int(row["reviewed"].strip().lower() in ("1", "true", "yes", "approved"))
+            cols = [c for c in COLUMNS if c in row] + ["reviewed"]
+            updates = ", ".join(f"{c}=excluded.{c}" for c in cols if c not in ("file_sha256", "method"))
+            con.execute(f"INSERT INTO assets ({', '.join(cols)}) VALUES ({', '.join(':' + c for c in cols)}) "
+                        f"ON CONFLICT(file_sha256, method) DO UPDATE SET {updates}", {c: row.get(c) for c in cols})
+            n += 1
+    return n

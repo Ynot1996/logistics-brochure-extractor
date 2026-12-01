@@ -33,8 +33,6 @@ SEV_ICON = {"error": "🔴", "warning": "🟠", "info": "🔵"}
 CHECK_ICON = {"verified": "✅", "derived": "🧮", "mismatch": "❌", "missing": "▫️", "manual": "👁️"}
 CLAUDE_RUNS_PER_SESSION = 15  # protects the server-side API key on a public URL
 
-st.set_page_config(page_title="Full version · Logistics Brochure Extractor", page_icon="🏭", layout="wide",
-                   initial_sidebar_state="collapsed")
 
 
 # ---------------------------------------------------------------- config helpers
@@ -55,7 +53,7 @@ def hosted() -> bool:
 if "db_path" not in st.session_state:
     st.session_state.db_path = (Path(tempfile.mkdtemp(prefix="brochures_")) / "assets.db") if hosted() \
         else storage.DB_PATH
-    st.session_state.claude_runs = 0
+st.session_state.setdefault("claude_runs", 0)
 DB: Path = st.session_state.db_path
 st.session_state.setdefault("results", [])
 st.session_state.setdefault("claude_runs", 0)
@@ -117,6 +115,7 @@ div[data-testid="stMetric"] { background:var(--card); border:1px solid var(--lin
 </style>
 """, unsafe_allow_html=True)
 
+st.page_link("app_pages/demo.py", label="← Back to the demo version")
 st.markdown("""
 <div class="hero">
   <h1>🏭 Logistics Brochure → Investment Database</h1>
@@ -325,6 +324,22 @@ with tab_extract:
 
 # ---------------------------------------------------------------- database tab
 with tab_db:
+    with st.expander("Import existing data (CSV)"):
+        st.caption("Add records you already have, e.g. an earlier export from this app or a deal list, to compare "
+                   "and analyse them next to new extractions. Columns are matched by name (asset_name, city, "
+                   "postcode, area_sqm, passing_rent_annual, rent_currency, asking_price, stated_niy_pct, ...); "
+                   "only asset_name is required. An exported CSV can be imported back unchanged.")
+        up_csv = st.file_uploader("CSV file", type=["csv"], key="csv_import", label_visibility="collapsed")
+        if up_csv is not None:
+            try:
+                incoming = pd.read_csv(up_csv)
+                st.dataframe(incoming.head(5), hide_index=True, width="stretch")
+                if st.button(f"Import {len(incoming)} row(s)", type="primary"):
+                    n = storage.import_csv(incoming, DB, source=up_csv.name)
+                    st.toast(f"Imported {n} record(s).")
+                    st.rerun()
+            except (ValueError, pd.errors.ParserError) as e:
+                st.error(f"Could not import this file: {e}")
     df = storage.load(DB)
     if df.empty:
         st.info("No records yet. Extract some brochures first.")
@@ -333,8 +348,10 @@ with tab_db:
         st.markdown('<div class="cards">' + "".join([
             card("Assets", f"{assets.shape[0]}", f"{len(df)} extraction(s)"),
             card("Total area", f"{assets['area_sqm'].sum() / 1000:,.0f}k sqm"),
-            card("Needs review", f"{int((df['status'] != 'OK').sum())}"),
-            card("Avg completeness", f"{df['completeness_pct'].mean():.0f}%"),
+            card("Needs review", f"{int((~df['status'].isin(['OK', 'Imported'])).sum())}",
+                 f"{int((df['method'] == 'imported').sum())} imported" if (df['method'] == 'imported').any() else ""),
+            card("Avg completeness", "—" if df['completeness_pct'].isna().all()
+                 else f"{df['completeness_pct'].mean():.0f}%"),
         ]) + "</div>", unsafe_allow_html=True)
 
         st.markdown("##### Review & correct")
@@ -373,6 +390,17 @@ with tab_db:
         b2.download_button("⬇️ Export CSV", df.drop(columns=["flags_json", "evidence_json"]).to_csv(index=False),
                            file_name="logistics_assets.csv", mime="text/csv", width="stretch")
 
+        label = {int(r.id): f"{r.asset_name or r.file_name} · {r.method}" for r in df.itertuples()}
+        d1, d2 = st.columns([3, 1], vertical_alignment="bottom")
+        to_delete = d1.multiselect("Delete records", list(label), format_func=label.get,
+                                   placeholder="Choose records to delete")
+        if d2.button("Delete", width="stretch", disabled=not to_delete):
+            n = storage.delete(to_delete, DB)
+            st.session_state.results = [r for r in st.session_state.results
+                                        if r[0].file_sha256 in set(storage.load(DB)["file_sha256"])]
+            st.toast(f"Deleted {n} record(s).")
+            st.rerun()
+
         st.markdown("##### Rent per sqm on let area (EUR / yr)")
         chart = df.dropna(subset=["rent_eur_per_sqm"]).drop_duplicates("file_sha256")
         if not chart.empty:
@@ -381,7 +409,7 @@ with tab_db:
 
         st.markdown("##### Open flags")
         rows = [{"asset": r.asset_name or r.file_name, "method": r.method, **f}
-                for r in df.itertuples() for f in json.loads(r.flags_json) if f["severity"] != "info"]
+                for r in df.itertuples() for f in json.loads(r.flags_json or "[]") if f["severity"] != "info"]
         if rows:
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         else:

@@ -21,7 +21,7 @@ PDF ──► pdfplumber text ──► Claude (Pydantic structured output) ─�
 | 2. Extract | `extract.py` | Claude returns an `AssetExtraction` Pydantic object: values **as stated** plus a verbatim evidence quote for each field |
 | 3. Validate | `validate.py` | Deterministic Python, never the LLM (see below) |
 | 4. Store | `storage.py` | SQLite, one row per (file hash, method); re-processing a file updates it instead of duplicating it |
-| 5. Review | `app.py` | Analyst edits values and ticks *reviewed*; CSV export; rent/sqm chart; list of open flags; side-by-side Claude vs rules comparison and the golden-set accuracy report |
+| 5. Review | `app_pages/demo.py`, `app_pages/full.py` | Analyst edits values and ticks *reviewed*; CSV export; rent/sqm chart; list of open flags; side-by-side Claude vs rules comparison and the golden-set accuracy report |
 
 Extracted fields: asset name, city, postcode, country, total area (normalised to **both sqm and sq ft**),
 passing rent (+ EUR equivalent and EUR/sqm on let area), vacancy %, main tenants, ESG rating, **asking price**
@@ -44,7 +44,7 @@ five layers and **measured**, not assumed:
 The app is one review worksheet: each field shows the extracted value, the PDF quote, the automated check and a
 status (*Verified* automatically, or *Needs review* until the analyst confirms or corrects it). A record can only be
 approved when nothing is left to check; the database shows *Approved* / *Pending review*, approved records carry the
-corrected values, and only approved records are exported. The full version with all tabs is `pages/1_Full_version.py`. and "How do we know the numbers are right?" shows the
+corrected values, and only approved records are exported. The full version with all tabs (batch extraction, database review, data quality, CSV import of existing records) is `app_pages/full.py`, at the fixed URL [`/full`](https://logistics-brochure-extractor-n9em5e6c9es3aoffmes2gx.streamlit.app/full). Records can be deleted one by one or cleared in one click. "How do we know the numbers are right?" shows the
 error-injection and golden-set results. Full latest report: [`docs/eval_report.md`](docs/eval_report.md).
 
 ### Validation checks (`validate.py`)
