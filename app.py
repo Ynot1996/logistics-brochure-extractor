@@ -235,6 +235,19 @@ with tab_extract:
     use_samples = st.button(f"✨ Run the {n_samples} sample brochures", type="primary", width="stretch")
     uploads = st.file_uploader("…or upload your own brochure PDFs", type="pdf", accept_multiple_files=True)
     run = st.button(f"▶ Extract {len(uploads)} uploaded PDF(s)", width="stretch") if uploads else False
+    with st.expander("📥 No PDF at hand? Download a sample brochure, then upload it above"):
+        st.caption("Five fictional agents' brochures with deliberately different layouts and traps "
+                   "(sq ft vs sqm, two-column text, conflicting areas, a scanned image-only PDF).")
+        blurbs = {"01": "UK · sq ft, GBP, price and NIY", "02": "France · two-column, tenancy schedule",
+                  "03": "Germany · conflicting areas, rent on request", "04": "Netherlands · key-facts table",
+                  "05": "Poland · scanned, no text layer"}
+        for p in sorted(SAMPLES.glob("*.pdf")):
+            left, right = st.columns([3, 2], vertical_alignment="center")
+            left.markdown(f"**{p.stem[3:].replace('_', ' ')}**  \n"
+                          f"<span class='meta'>{blurbs.get(p.name[:2], '')} · {p.stat().st_size / 1024:.0f} KB</span>",
+                          unsafe_allow_html=True)
+            right.download_button("⬇️ Download PDF", p.read_bytes(), file_name=p.name, mime="application/pdf",
+                                  key=f"dl_{p.name}", width="stretch", on_click="ignore")
 
     files: list[tuple[str, bytes]] = []
     if use_samples:
@@ -348,13 +361,19 @@ with tab_db:
             st.dataframe(edits, hide_index=True, width="stretch")
 
 # ---------------------------------------------------------------- compare tab
+import hashlib
+
+# Cache key includes a hash of the project's code, so results cached by an older deployment are never reused.
+CODE_VERSION = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(ROOT.glob("*.py")))).hexdigest()[:12]
+
+
 @st.cache_data(show_spinner=False)
-def robustness_rows() -> list[dict]:
+def robustness_rows(code_version: str) -> list[dict]:
     return robustness.run()
 
 
 @st.cache_data(show_spinner=False)
-def golden_eval(method: str, key_hint: str) -> dict:
+def golden_eval(method: str, code_version: str) -> dict:
     return evaluate.run(method)
 
 
@@ -374,7 +393,7 @@ with tab_cmp:
     </div>""", unsafe_allow_html=True)
 
     st.markdown("##### Does the validator catch real mistakes?")
-    rows = robustness_rows()
+    rows = robustness_rows(CODE_VERSION)
     caught, wo = sum(r["caught"] for r in rows), sum(r["caught_without_grounding"] for r in rows)
     m1, m2, m3 = st.columns(3)
     m1.markdown(card("Injected errors caught", f"{caught}/{len(rows)}", "record sent to review, right field flagged"),
@@ -394,7 +413,7 @@ with tab_cmp:
     run_claude = False
     if SERVER_KEY:
         run_claude = st.button("▶ Score Claude on the golden set now (5 API calls)", width="stretch")
-    results = {"rules": golden_eval("rules", "")}
+    results = {"rules": golden_eval("rules", CODE_VERSION)}
     if SERVER_KEY and (run_claude or "golden_claude" in st.session_state):
         if run_claude and "golden_claude" not in st.session_state:
             if st.session_state.claude_runs + 5 > CLAUDE_RUNS_PER_SESSION:
