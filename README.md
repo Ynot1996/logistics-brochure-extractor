@@ -3,6 +3,9 @@
 Turns agents' sales brochures (PDF) for European logistics warehouses into a clean, validated investment
 database. Built as a weekend-sized prototype of the "unstructured documents -> structured data" workflow.
 
+**Live demo: https://logistics-brochure-extractor-n9em5e6c9es3aoffmes2gx.streamlit.app** (works without an API key
+in rule-based mode; open the *Data quality* tab for how correctness is checked)
+
 ![Extract view](docs/screenshot_extract.png)
 
 ## What it does
