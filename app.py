@@ -26,7 +26,7 @@ SAMPLES = sorted((ROOT / "sample_pdfs").glob("*.pdf"))
 CLAUDE_RUNS_PER_SESSION = 15
 CODE_VERSION = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(ROOT.glob("*.py")))).hexdigest()[:12]
 
-st.set_page_config(page_title="Logistics Brochure Extractor", page_icon="🏭", layout="centered",
+st.set_page_config(page_title="Logistics Brochure Extractor", page_icon="🏭", layout="wide",
                    initial_sidebar_state="collapsed")
 
 
@@ -55,14 +55,15 @@ st.markdown("""
 <style>
 :root { --ink:#1c2733; --muted:#6b7a89; --line:#e3e8ef; --ok:#1e7b3c; --warn:#a15c00; --bad:#b42318; }
 [data-testid="stAppDeployButton"], footer, [data-testid="stSidebarCollapsedControl"] { display:none !important; }
-.block-container { padding-top: 3.2rem; padding-bottom: 4rem; }
+.block-container { padding-top: 3.2rem; padding-bottom: 4rem; max-width: 1180px; }
+.meta { color: var(--muted); font-size: .88rem; margin: 0 0 .6rem; }
 h1.title { font-size: 1.7rem; margin: 0; padding: 0; color: var(--ink); }
 p.sub { color: var(--muted); margin: .2rem 0 1.2rem; }
 .step { font-weight: 700; color: var(--ink); margin: .6rem 0 .2rem; }
 .head { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:.2rem 0 .8rem; }
 .head b { font-size:1.15rem; color:var(--ink); }
 .pill { border-radius:999px; padding:.15rem .7rem; font-size:.82rem; font-weight:600; }
-.pill.ok { background:#e6f4ea; color:var(--ok); } .pill.rev { background:#fff4e0; color:var(--warn); }
+.pill { border:1px solid var(--line); } .pill.ok { background:#eef7f0; color:var(--ok); } .pill.rev { background:#fdf6ec; color:var(--warn); }
 .pill.src { background:#e8f0fb; color:#1d4f7c; }
 .row { display:grid; grid-template-columns: 1.6rem 8.5rem 1fr; gap:.1rem .6rem; padding:.55rem 0;
        border-bottom:1px solid var(--line); align-items:start; }
@@ -85,7 +86,7 @@ p.sub { color: var(--muted); margin: .2rem 0 1.2rem; }
 """, unsafe_allow_html=True)
 
 st.markdown('<h1 class="title">🏭 Logistics Brochure Extractor</h1>'
-            '<p class="sub">Turn a warehouse sales brochure (PDF) into checked investment data.</p>',
+            '<p class="sub">Turn a warehouse sales brochure (PDF) into reviewed investment data.</p>',
             unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- 1. pick a brochure
@@ -113,7 +114,7 @@ else:
     st.caption("Running offline with the rule-based extractor (no API key on this server).")
 
 st.markdown('<div class="step">2 · Extract</div>', unsafe_allow_html=True)
-go = st.button("Extract data", type="primary", width="stretch", disabled=kind == "upload" and not upload)
+go = st.button("Extract and check", type="primary", width="stretch", disabled=kind == "upload" and not upload)
 
 if go:
     method = "claude" if use_claude else "rules"
@@ -137,114 +138,181 @@ if go:
         st.error(f"Could not process this brochure: {e}.{hint}")
 
 
-# ---------------------------------------------------------------- 3. result
-def fmt_money(v, cur) -> str:
-    sym = {"GBP": "£", "EUR": "€"}.get(cur, (cur or "") + " ")
-    return f"{sym}{v / 1e6:,.2f}m"
-
-
-ROWS = [  # (field in field_checks, label, flag fields that belong to this row)
-    ("asset_name", "Asset", {"asset_name"}),
-    ("city", "City", {"city"}),
-    ("postcode", "Postcode", {"postcode"}),
-    ("area_sqm", "Total area", {"area", "area_sqm"}),
-    ("passing_rent_annual", "Passing rent", {"passing_rent", "passing_rent_annual"}),
-    ("vacancy_rate_pct", "Vacancy", {"vacancy", "vacancy_rate_pct"}),
-    ("main_tenants", "Tenants", {"main_tenants", "tenancy_schedule"}),
-    ("asking_price", "Asking price", {"asking_price"}),
-    ("stated_niy_pct", "Net initial yield", {"stated_niy", "stated_niy_pct"}),
-    ("esg_rating", "ESG", {"esg_rating"}),
+# ---------------------------------------------------------------- 3. review worksheet
+FIELDS = [  # (db column / field_checks name, label, unit, flag fields that belong to this row)
+    ("asset_name", "Asset name", "", {"asset_name"}),
+    ("city", "City", "", {"city"}),
+    ("postcode", "Postcode", "", {"postcode"}),
+    ("area_sqm", "Total area", "sqm", {"area", "area_sqm"}),
+    ("passing_rent_annual", "Passing rent", "per year", {"passing_rent", "passing_rent_annual"}),
+    ("vacancy_rate_pct", "Vacancy", "%", {"vacancy", "vacancy_rate_pct"}),
+    ("main_tenants", "Tenants", "", {"main_tenants", "tenancy_schedule"}),
+    ("asking_price", "Asking price", "", {"asking_price"}),
+    ("stated_niy_pct", "Net initial yield", "%", {"stated_niy", "stated_niy_pct"}),
+    ("esg_rating", "ESG rating", "", {"esg_rating"}),
 ]
+NUMERIC = {"area_sqm", "passing_rent_annual", "vacancy_rate_pct", "asking_price", "stated_niy_pct"}
+STATUSES = ["Verified", "Needs review", "Confirmed"]
 
 
-def display_value(rec, field) -> str:
-    if field == "area_sqm" and rec.area_sqm:
-        return f"{rec.area_sqm:,.0f} sqm ({rec.area_sqft:,.0f} sq ft)"
-    if field == "passing_rent_annual" and rec.passing_rent_annual:
-        return fmt_money(rec.passing_rent_annual, rec.rent_currency) + " a year"
-    if field == "asking_price":
-        if rec.asking_price:
-            return fmt_money(rec.asking_price, rec.price_currency) + (f" ({rec.price_basis})" if rec.price_basis else "")
-        return "Price on application" if rec.price_basis == "price on application" else "—"
-    if field == "stated_niy_pct" and rec.stated_niy_pct is not None:
-        calc = f" · recalculated {rec.calculated_niy_pct:.2f}%" if rec.calculated_niy_pct is not None else ""
-        return f"{rec.stated_niy_pct:.2f}%{calc}"
-    if field == "vacancy_rate_pct" and rec.vacancy_rate_pct is not None:
-        return f"{rec.vacancy_rate_pct:.0f}%"
+def raw_value(rec, field) -> str:
+    v = getattr(rec, field, None)
     if field == "main_tenants":
-        return ", ".join(rec.main_tenants) or "—"
-    val = getattr(rec, field, None)
-    return str(val) if val not in (None, "") else "—"
+        return "; ".join(v or [])
+    if v is None or v == "":
+        return ""
+    if field in NUMERIC:
+        return f"{v:,.2f}" if field in ("stated_niy_pct",) else f"{v:,.0f}"
+    return str(v)
+
+
+def unit_of(rec, field, unit) -> str:
+    if field == "passing_rent_annual":
+        return f"{rec.rent_currency or ''} per year".strip()
+    if field == "asking_price":
+        return rec.price_currency or ""
+    return unit
+
+
+def parse_value(field, text):
+    text = (text or "").strip()
+    if field == "main_tenants":
+        return text or None
+    if field in NUMERIC:
+        if not text:
+            return None
+        return float(text.replace(",", "").replace("£", "").replace("€", "").replace("%", "").strip())
+    return text or None
+
+
+def worksheet(rec, real_id) -> pd.DataFrame:
+    checks = getattr(rec, "field_checks", [])
+    issues = [f for f in rec.flags if f.severity in ("error", "warning")]
+    ref_rows = {r["field"]: r for r in real_brochures.compare(rec, real_brochures.BY_ID[real_id]["reference"])} \
+        if real_id else {}
+    rows = []
+    for field, label, unit, flag_fields in FIELDS:
+        fc = [c for c in checks if c.field == field]
+        fl = [f for f in issues if f.field in flag_fields]
+        st_set = {c.status for c in fc}
+        if fl:
+            check = fl[0].message
+        elif "mismatch" in st_set:
+            check = next(c.detail for c in fc if c.status == "mismatch")
+        elif st_set and st_set <= {"verified", "derived"}:
+            check = "Derived from the brochure" if "derived" in st_set else "Found in the PDF"
+        elif "manual" in st_set:
+            check = "Scanned PDF: compare with the page"
+        else:
+            check = "Not stated in the brochure"
+        ok = not fl and st_set and st_set <= {"verified", "derived"}
+        row = {"Field": label, "Extracted value": raw_value(rec, field), "Unit": unit_of(rec, field, unit),
+               "Source (PDF quote)": next((c.source for c in fc if c.source), ""),
+               "Automated check": check, "Status": "Verified" if ok else "Needs review", "_field": field}
+        if ref_rows:
+            r = ref_rows.get(field)
+            row["Brochure figure"] = str(r["in the brochure"]) if r else ""
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def db_row(rec):
+    df = storage.load(DB)
+    m = df[(df["file_sha256"] == rec.file_sha256) & (df["method"] == rec.method)]
+    return m.iloc[0] if not m.empty else None
 
 
 def render(rec, text, real_id) -> None:
-    checks = getattr(rec, "field_checks", [])
-    issues = [f for f in rec.flags if f.severity in ("error", "warning")]
-    counted = [c for c in checks if c.status != "missing"]
-    traced = sum(c.status in ("verified", "derived") for c in counted)
-    ok = rec.status == "OK"
-    st.markdown('<div class="step">3 · Result</div>', unsafe_allow_html=True)
+    stored = db_row(rec)
+    approved = stored is not None and bool(stored["reviewed"])
+    sheet = worksheet(rec, real_id)
+    n_open = int((sheet["Status"] == "Needs review").sum())
+    st.markdown('<div class="step">3 · Review</div>', unsafe_allow_html=True)
+    state = "Approved" if approved else f"Pending review · {n_open} of {len(sheet)} fields to check"
     st.markdown(f'<div class="head"><b>{html.escape(rec.asset_name or rec.file_name)}</b>'
-                f'<span class="pill {"ok" if ok else "rev"}">{"✓ Ready" if ok else "⚠ Needs review"}</span>'
-                f'<span class="pill src">{traced}/{len(counted)} values found in the PDF</span></div>',
+                f'<span class="pill {"ok" if approved else "rev"}">{state}</span></div>'
+                f'<div class="meta">{html.escape(rec.file_name)} · '
+                f'{"Claude" if rec.method == "claude" else "rule-based extractor"} · '
+                f'{sum(sheet["Status"] == "Verified")} fields verified automatically against the PDF</div>',
                 unsafe_allow_html=True)
 
-    reference = real_brochures.BY_ID[real_id]["reference"] if real_id else {}
-    ref_rows = {r["field"]: r for r in real_brochures.compare(rec, reference)} if reference else {}
-    used_flags = set()
-    out = []
-    for field, label, flag_fields in ROWS:
-        fc = [c for c in checks if c.field == field]
-        fl = [f for f in issues if f.field in flag_fields]
-        used_flags |= {id(f) for f in fl}
-        statuses = {c.status for c in fc}
-        if fl or "mismatch" in statuses:
-            icon = "⚠️"
-        elif statuses <= {"missing"}:
-            icon = "▫️"
-        elif statuses & {"verified", "derived"}:
-            icon = "✅"
-        else:
-            icon = "👁️"
-        quote = next((c.source for c in fc if c.source), "")
-        row = (f'<div class="row"><span class="ic">{icon}</span><span class="lbl">{label}</span>'
-               f'<span class="val">{html.escape(display_value(rec, field))}</span>')
-        if quote:
-            row += f'<span class="q">“{html.escape(quote)}”</span>'
-        if field in ref_rows:
-            r = ref_rows[field]
-            row += f'<span class="ref">{r[""]} brochure says {html.escape(str(r["in the brochure"]))}</span>'
-        for f in fl[:2]:
-            row += f'<span class="iss">{html.escape(f.message)}</span>'
-        out.append(row + "</div>")
-    st.markdown("".join(out), unsafe_allow_html=True)
+    cols = ["Field", "Extracted value", "Unit", "Source (PDF quote)", "Automated check", "Status"]
+    if "Brochure figure" in sheet:
+        cols.insert(4, "Brochure figure")
+    edited = st.data_editor(
+        sheet[cols], hide_index=True, width="stretch", key=f"ws_{rec.file_sha256}_{rec.method}",
+        disabled=[c for c in cols if c not in ("Extracted value", "Status")],
+        column_config={
+            "Field": st.column_config.TextColumn(width="medium", pinned=True),
+            "Extracted value": st.column_config.TextColumn(width="medium", help="Edit to correct the value"),
+            "Unit": st.column_config.TextColumn(width="small"),
+            "Source (PDF quote)": st.column_config.TextColumn(width="medium"),
+            "Automated check": st.column_config.TextColumn(width="large"),
+            "Status": st.column_config.SelectboxColumn(options=STATUSES, required=True, width="small",
+                                                       help="Set to Confirmed once you have checked the field"),
+        })
+    st.caption("Verified = matched to the PDF by the automated checks. Needs review = check it against the PDF, "
+               "correct the value if needed, then set it to Confirmed.")
 
-    other = [f for f in issues if id(f) not in used_flags]
-    for f in other:
-        st.warning(f.message, icon="⚠️")
-    st.caption("✅ found in the PDF · ⚠️ check this · ▫️ not in the brochure · 👁️ check by eye (scanned PDF)")
-    with st.expander("Show the PDF text"):
-        st.code(text or "(no text layer: scanned PDF)", language=None, wrap_lines=True, height=280)
+    still_open = int((edited["Status"] == "Needs review").sum())
+    changed = [(f, new) for f, old, new in zip(sheet["_field"], sheet["Extracted value"], edited["Extracted value"])
+               if (new or "") != (old or "")]
+    c1, c2 = st.columns([1, 1])
+    approve = c1.button(f"Approve record" + (f" ({still_open} fields still to check)" if still_open else ""),
+                        type="primary", width="stretch", disabled=bool(still_open),
+                        key=f"ap_{rec.file_sha256}_{rec.method}")
+    with c2.popover("Show the PDF text", width="stretch"):
+        st.code(text or "(no text layer: scanned PDF)", language=None, wrap_lines=True, height=320)
+    if approve:
+        try:
+            values = {f: parse_value(f, v) for f, v in changed}
+        except ValueError:
+            st.error("A corrected number could not be read. Use digits only, e.g. 18600 or 4.9.")
+            return
+        n = storage.approve(rec.file_sha256, rec.method, values, DB)
+        st.toast(f"Approved. {len(values)} value(s) corrected, {n} change(s) logged in the audit trail.")
+        st.rerun()
 
 
 if st.session_state.result:
     render(*st.session_state.result)
 
-# ---------------------------------------------------------------- 4. saved data
+# ---------------------------------------------------------------- 4. database
 df = storage.load(DB)
 if not df.empty:
-    st.markdown('<div class="step">4 · Your database</div>', unsafe_allow_html=True)
-    view = df[["asset_name", "city", "area_sqm", "passing_rent_annual", "rent_currency", "asking_price",
-               "stated_niy_pct", "status"]].rename(columns={
-        "asset_name": "Asset", "city": "City", "area_sqm": "Area sqm", "passing_rent_annual": "Rent p.a.",
-        "rent_currency": "Cur.", "asking_price": "Price", "stated_niy_pct": "NIY %", "status": "Status"})
+    st.markdown('<div class="step">4 · Database</div>', unsafe_allow_html=True)
+    df["Review"] = df["reviewed"].map(lambda r: "Approved" if r else "Pending review")
+    df["Automated checks"] = df["flag_count"].map(lambda n: "All passed" if not n else f"{n} issue(s)")
+    view = df[["Review", "asset_name", "city", "postcode", "area_sqm", "passing_rent_annual", "rent_currency",
+               "vacancy_rate_pct", "main_tenants", "asking_price", "stated_niy_pct", "esg_rating",
+               "Automated checks", "method", "file_name"]].rename(columns={
+        "asset_name": "Asset", "city": "City", "postcode": "Postcode", "area_sqm": "Area (sqm)",
+        "passing_rent_annual": "Rent p.a.", "rent_currency": "Currency", "vacancy_rate_pct": "Vacancy %",
+        "main_tenants": "Tenants", "asking_price": "Asking price", "stated_niy_pct": "NIY %",
+        "esg_rating": "ESG", "method": "Extractor", "file_name": "Source file"})
+    n_ok = int(df["reviewed"].sum())
+    st.markdown(f'<div class="meta">{len(df)} record(s): {n_ok} approved, {len(df) - n_ok} pending review. '
+                f'Approved records carry the analyst-confirmed values; every correction is in the audit log.</div>',
+                unsafe_allow_html=True)
     st.dataframe(view, hide_index=True, width="stretch",
-                 column_config={"Area sqm": st.column_config.NumberColumn(format="localized"),
+                 column_config={"Area (sqm)": st.column_config.NumberColumn(format="localized"),
                                 "Rent p.a.": st.column_config.NumberColumn(format="localized"),
-                                "Price": st.column_config.NumberColumn(format="localized")})
-    st.download_button("⬇ Export CSV", df.drop(columns=["flags_json", "evidence_json", "field_checks_json"],
-                                               errors="ignore").to_csv(index=False),
-                       file_name="logistics_assets.csv", mime="text/csv", width="stretch")
+                                "Asking price": st.column_config.NumberColumn(format="localized"),
+                                "Review": st.column_config.TextColumn(pinned=True)})
+    approved_df = df[df["reviewed"] == 1].drop(columns=["flags_json", "evidence_json", "field_checks_json",
+                                                         "Review", "Automated checks"], errors="ignore")
+    e1, e2 = st.columns(2)
+    e1.download_button(f"Export approved records ({len(approved_df)}) · CSV", approved_df.to_csv(index=False),
+                       file_name="approved_assets.csv", mime="text/csv", width="stretch",
+                       disabled=approved_df.empty, on_click="ignore")
+    with e2.popover("Audit log", width="stretch"):
+        log = storage.load_edits(DB)
+        if log.empty:
+            st.caption("No analyst changes yet.")
+        else:
+            st.dataframe(log.rename(columns={"edited_at": "Time (UTC)", "asset_name": "Asset", "method": "Extractor",
+                                             "field": "Field", "old_value": "Before", "new_value": "After"}),
+                         hide_index=True, width="stretch")
 
 
 # ---------------------------------------------------------------- how we know it's right
@@ -263,3 +331,5 @@ with st.expander("How do we know the numbers are right?"):
                 "2. **Adds up**: yield is recalculated from rent and price; areas, units and ranges are checked.  \n"
                 "3. **Tested**: we plant realistic mistakes (wrong digits, £ vs €, invented tenant) and confirm "
                 "each one is flagged.")
+
+st.page_link("pages/1_Full_version.py", label="Full version (all tabs) →")

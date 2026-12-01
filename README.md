@@ -4,7 +4,7 @@ Turns agents' sales brochures (PDF) for European logistics warehouses into a cle
 database. Built as a weekend-sized prototype of the "unstructured documents -> structured data" workflow.
 
 **Live demo: https://logistics-brochure-extractor-n9em5e6c9es3aoffmes2gx.streamlit.app** (works without an API key
-in rule-based mode: choose a brochure, click *Extract data*, and every field shows ✅ or ⚠️ with the PDF quote)
+in rule-based mode: choose a brochure, click *Extract and check*, review the worksheet, approve; the full version with all tabs is linked at the bottom)
 
 ![Extract view](docs/screenshot_extract.png)
 
@@ -41,8 +41,10 @@ five layers and **measured**, not assumed:
 | 4. Measured accuracy | Hand-labelled golden set scored field by field (`evaluate.py`), and an **error-injection test** (`robustness.py`) that corrupts known-correct extractions in 17 realistic ways and checks the right field is flagged: **34/34 caught** (26/34 without layer 2). Both run in CI and fail the build on regression | `evaluate.py`, `robustness.py`, `tests/` |
 | 5. Human review | A record is `OK` only with zero warnings; otherwise *Needs review*. `storage.save_review` writes analyst corrections to an `edits` audit table (old value, new value, UTC time) | `storage.py` |
 
-The app keeps this to one screen: each field gets ✅ (found in the PDF), ⚠️ (a check failed, with the reason) or
-▫️ (not in the brochure), with the quote it came from, and "How do we know the numbers are right?" shows the
+The app is one review worksheet: each field shows the extracted value, the PDF quote, the automated check and a
+status (*Verified* automatically, or *Needs review* until the analyst confirms or corrects it). A record can only be
+approved when nothing is left to check; the database shows *Approved* / *Pending review*, approved records carry the
+corrected values, and only approved records are exported. The full version with all tabs is `pages/1_Full_version.py`. and "How do we know the numbers are right?" shows the
 error-injection and golden-set results. Full latest report: [`docs/eval_report.md`](docs/eval_report.md).
 
 ### Validation checks (`validate.py`)

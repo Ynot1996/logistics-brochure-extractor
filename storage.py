@@ -152,3 +152,19 @@ def clear(path: Path = DB_PATH) -> None:
     with connect(path) as con:
         con.execute("DELETE FROM assets")
         con.execute("DELETE FROM edits")
+
+
+def approve(file_sha256: str, method: str, values: dict, path: Path = DB_PATH) -> int:
+    """Analyst sign-off for one record: write the confirmed / corrected values and mark it reviewed.
+
+    `values` uses the database column names (e.g. {"area_sqm": 30231.6, "city": "Corby"}). Every change is logged
+    in the `edits` audit table by `save_review`. Returns the number of logged edits.
+    """
+    df = load(path)
+    row = df[(df["file_sha256"] == file_sha256) & (df["method"] == method)].head(1).copy()
+    if row.empty:
+        raise KeyError("record not found")
+    for k, v in values.items():
+        row[k] = v
+    row["reviewed"] = 1
+    return save_review(row, path)
