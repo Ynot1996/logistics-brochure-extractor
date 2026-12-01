@@ -17,12 +17,12 @@ import streamlit as st
 
 import importlib
 
-import schema, extract, verify, validate, storage, pipeline, evaluate, robustness  # noqa: E401
+import schema, extract, verify, validate, storage, pipeline, evaluate, robustness, real_brochures  # noqa: E401
 
 # Streamlit re-runs this script on every interaction but keeps imported modules in memory. After a redeploy
 # (git pull on Streamlit Cloud) that can leave an old schema.py loaded next to a new app.py, so reload the
 # project's own modules, in dependency order, on each run. Costs a few milliseconds.
-for _m in (schema, extract, verify, validate, storage, pipeline, evaluate, robustness):
+for _m in (schema, extract, verify, validate, storage, pipeline, evaluate, robustness, real_brochures):
     importlib.reload(_m)
 DEFAULT_MODEL = extract.DEFAULT_MODEL
 process = pipeline.process
@@ -249,11 +249,37 @@ with tab_extract:
             right.download_button("⬇️ Download PDF", p.read_bytes(), file_name=p.name, mime="application/pdf",
                                   key=f"dl_{p.name}", width="stretch", on_click="ignore")
 
+    real_pick = None
+    with st.expander("🌍 Real brochures from agents' websites (live test on real layouts)"):
+        st.caption("Publicly marketed UK logistics investments. The PDFs are not stored in this app: open the "
+                   "original on the agent's site, or let the server fetch it for one extraction. The result is "
+                   "compared with the headline figures printed in the brochure. Figures are as at the brochure "
+                   "date and are the agent's marketing claims.")
+        for b in real_brochures.BROCHURES:
+            st.markdown(f"**{b['title']}**  \n<span class='meta'>{b['agent']} · {b['date']} · {b['why']}</span>",
+                        unsafe_allow_html=True)
+            c1, c2 = st.columns(2)
+            c1.link_button("↗ Open the original PDF", b["url"], width="stretch")
+            if c2.button("⚡ Fetch & extract", key=f"real_{b['id']}", width="stretch"):
+                real_pick = b["id"]
+
     files: list[tuple[str, bytes]] = []
     if use_samples:
         files = [(p.name, p.read_bytes()) for p in sorted(SAMPLES.glob("*.pdf"))]
+        st.session_state.real_ids = {}
     elif run and uploads:
         files = [(u.name, u.getvalue()) for u in uploads]
+        st.session_state.real_ids = {}
+    elif real_pick:
+        try:
+            with st.spinner("Downloading the brochure from the agent's website …"):
+                data = real_brochures.fetch(real_pick)
+            name = real_brochures.BY_ID[real_pick]["url"].rsplit("/", 1)[-1]
+            files = [(name, data)]
+            st.session_state.real_ids = {name: real_pick}
+        except Exception as e:
+            st.error(f"Could not fetch the brochure ({e}). Use 'Open the original PDF', download it and upload it "
+                     "above instead.")
 
     if files and method == "claude":
         if not claude_ok:
@@ -284,6 +310,14 @@ with tab_extract:
         st.success(f"{len(res)} brochure(s) extracted and saved to SQLite: {n_ok} OK, "
                    f"{len(res) - n_ok} need review. Open the Database tab to review and export.")
         for rec, text in res:
+            rid = st.session_state.get("real_ids", {}).get(rec.file_name)
+            if rid:
+                b = real_brochures.BY_ID[rid]
+                rows = real_brochures.compare(rec, b["reference"])
+                hits = sum(r[""] == "✅" for r in rows)
+                st.markdown(f"##### Real brochure check: {hits}/{len(rows)} headline figures match the brochure")
+                st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+                st.caption(f"Source: [{b['agent']} brochure, {b['date']}]({b['url']}). {b['why']}")
             render_record(rec, text)
     else:
         st.caption("Tip: run the samples once with each method, then open the Data quality tab.")
