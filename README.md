@@ -102,6 +102,18 @@ python -m pytest -q                        # tests
 Model defaults to `claude-opus-5-5` (override with `CLAUDE_MODEL`). Effort is set to `low`; one brochure is about
 3k input tokens.
 
+## Deploy (Streamlit Community Cloud)
+
+1. At [share.streamlit.io](https://share.streamlit.io) sign in with GitHub, click **Create app**, pick this repo,
+   branch `main`, main file `app.py` (Advanced settings: Python 3.12).
+2. Optional: in **Advanced settings → Secrets** add `ANTHROPIC_API_KEY = "sk-ant-..."` to enable the Claude
+   method. Without it the app runs the offline rule-based extractor, so the demo never breaks.
+3. To make the app viewable without a login: app **Share** settings → make it public.
+
+Hosted behaviour: the server-side key is never sent to the browser, Claude runs are capped at 15 per visit, and
+each visitor gets a private temporary SQLite database (set `PUBLIC_DEMO=1` to force this elsewhere).
+Theme and upload limit live in `.streamlit/config.toml`.
+
 ## Design decisions
 
 - **LLM extracts, code computes.** The model returns numbers in the document's own unit and currency; conversions,

@@ -1,6 +1,15 @@
-"""Streamlit front end:  streamlit run app.py"""
+"""Streamlit front end:  streamlit run app.py
+
+Works as a public demo (e.g. Streamlit Community Cloud):
+  * the offline rule-based extractor needs no API key, so the demo always runs;
+  * an ANTHROPIC_API_KEY set as a server secret is used server-side and never sent to the browser;
+  * on a hosted deployment every visitor gets their own SQLite database, so viewers never see or clear
+    each other's data. Run locally, the database is the persistent `assets.db`.
+"""
+import html
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -10,38 +19,193 @@ import storage
 from extract import DEFAULT_MODEL
 from pipeline import process
 
-SAMPLES = Path(__file__).parent / "sample_pdfs"
+ROOT = Path(__file__).parent
+SAMPLES = ROOT / "sample_pdfs"
 SEV_ICON = {"error": "🔴", "warning": "🟠", "info": "🔵"}
+CLAUDE_RUNS_PER_SESSION = 15  # protects the server-side API key on a public URL
 
-st.set_page_config(page_title="Logistics Brochure Extractor", page_icon="🏭", layout="wide")
-st.title("🏭 Logistics Brochure → Investment Database")
-st.caption("Upload agents' sales particulars (PDF). Key metrics are extracted with Claude into a typed schema, "
-           "normalised and validated in Python, stored in SQLite and exportable to CSV.")
+st.set_page_config(page_title="Logistics Brochure Extractor", page_icon="🏭", layout="wide",
+                   initial_sidebar_state="collapsed")
 
-# ---------------------------------------------------------------- sidebar
+
+# ---------------------------------------------------------------- config helpers
+def secret(name: str) -> str:
+    """Streamlit secret or environment variable, '' if neither is set."""
+    try:
+        val = st.secrets.get(name)
+    except Exception:  # no secrets.toml
+        val = None
+    return str(val or os.getenv(name, "")).strip()
+
+
+def hosted() -> bool:
+    """True on Streamlit Community Cloud (repo is mounted under /mount/src) or when forced via PUBLIC_DEMO."""
+    return secret("PUBLIC_DEMO").lower() in ("1", "true", "yes") or ROOT.resolve().parts[1:3] == ("mount", "src")
+
+
+if "db_path" not in st.session_state:
+    st.session_state.db_path = (Path(tempfile.mkdtemp(prefix="brochures_")) / "assets.db") if hosted() \
+        else storage.DB_PATH
+    st.session_state.results = []      # [(AssetRecord, raw text)] from the last extraction run
+    st.session_state.claude_runs = 0
+DB: Path = st.session_state.db_path
+SERVER_KEY = secret("ANTHROPIC_API_KEY")
+
+# ---------------------------------------------------------------- styling
+st.markdown("""
+<style>
+:root { --navy:#0f2a44; --accent:#1f6feb; --ink:#1c2733; --muted:#5b6b7b; --line:#e3e8ef; --card:#ffffff; }
+[data-testid="stAppDeployButton"], footer { display:none !important; }
+.block-container { max-width: 1180px; padding-top: 4.2rem; padding-bottom: 4rem; }
+
+.hero { background: linear-gradient(135deg, #0f2a44 0%, #1d4f7c 100%); color:#fff; border-radius:16px;
+        padding: 1.6rem 1.8rem; margin-bottom: 1.2rem; }
+.hero h1 { color:#fff; font-size:1.9rem; line-height:1.2; margin:0 0 .4rem 0; padding:0; font-weight:700; }
+.hero p { color:#d6e2f0; margin:0; font-size:1rem; line-height:1.5; }
+.pipeline { display:flex; flex-wrap:wrap; gap:.4rem; margin-top:1rem; }
+.pipeline span { background:rgba(255,255,255,.12); border:1px solid rgba(255,255,255,.22); border-radius:999px;
+                 padding:.2rem .7rem; font-size:.8rem; color:#fff; white-space:nowrap; }
+
+.cards { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:.75rem; margin:.4rem 0 1rem; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:.85rem 1rem;
+        box-shadow: 0 1px 2px rgba(15,42,68,.05); min-width:0; }
+.card .lbl { color:var(--muted); font-size:.75rem; text-transform:uppercase; letter-spacing:.04em; }
+.card .val { color:var(--ink); font-size:1.35rem; font-weight:700; margin:.15rem 0; overflow-wrap:anywhere; }
+.card .sub { color:var(--muted); font-size:.8rem; line-height:1.35; overflow-wrap:anywhere; }
+
+.badge { display:inline-block; border-radius:999px; padding:.15rem .65rem; font-size:.8rem; font-weight:600; }
+.badge.ok { background:#e6f4ea; color:#1e6b34; } .badge.rev { background:#fff4e0; color:#8a5300; }
+.meta { color:var(--muted); font-size:.9rem; margin:.2rem 0 .6rem; }
+.flag { padding:.35rem 0; border-bottom:1px solid var(--line); font-size:.92rem; line-height:1.45; }
+.flag:last-child { border-bottom:none; }
+.flag code { font-size:.8rem; }
+
+div[data-testid="stTabs"] button[role="tab"] p { font-size:1rem; font-weight:600; }
+div[data-testid="stMetric"] { background:var(--card); border:1px solid var(--line); border-radius:12px;
+                               padding:.7rem .9rem; }
+
+@media (max-width: 640px) {
+  .block-container { padding: 3.6rem .8rem 3rem; }
+  .pipeline { display:none; }
+  .hero { padding: 1.1rem 1.1rem; border-radius:12px; }
+  .hero h1 { font-size:1.35rem; }
+  .hero p { font-size:.9rem; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap:.5rem; }
+  .card { padding:.65rem .7rem; }
+  .card .val { font-size:1.05rem; }
+  .card .sub { font-size:.72rem; }
+  div[data-testid="stTabs"] button[role="tab"] p { font-size:.88rem; }
+  div[data-testid="stMetricValue"] { font-size:1.3rem; }
+}
+</style>
+""", unsafe_allow_html=True)
+
+st.markdown("""
+<div class="hero">
+  <h1>🏭 Logistics Brochure → Investment Database</h1>
+  <p>Agents' sales particulars (PDF) are turned into a typed, validated record: area, rent, vacancy,
+     tenants, ESG, asking price and net initial yield, each with a verbatim quote from the PDF as evidence.</p>
+  <div class="pipeline"><span>PDF</span><span>→ text / page images</span><span>→ Claude structured output</span>
+     <span>→ Python validation</span><span>→ SQLite</span><span>→ analyst review &amp; CSV</span></div>
+</div>
+""", unsafe_allow_html=True)
+
+# ---------------------------------------------------------------- sidebar (advanced settings)
 with st.sidebar:
     st.header("Settings")
-    env_key = os.getenv("ANTHROPIC_API_KEY", "")
-    api_key = st.text_input("Anthropic API key", value=env_key, type="password",
-                            help="Leave empty to use the offline rule-based extractor.")
-    method_label = st.radio("Extraction method",
-                            ["Claude (LLM, structured output)", "Rule-based (offline baseline)"],
-                            index=0 if api_key else 1)
-    method = "claude" if method_label.startswith("Claude") else "rules"
-    model = st.text_input("Model", value=DEFAULT_MODEL, disabled=method != "claude")
+    if SERVER_KEY:
+        st.success("Claude API key configured on the server.")
+        user_key = ""
+    else:
+        user_key = st.text_input("Anthropic API key (optional)", type="password",
+                                 help="Only kept in this browser session. Without a key the offline "
+                                      "rule-based extractor is used.")
+    model = st.text_input("Model", value=DEFAULT_MODEL)
     st.divider()
-    if st.button("🗑️ Clear database"):
-        storage.clear()
+    if st.button("🗑️ Clear my database", width="stretch"):
+        storage.clear(DB)
+        st.session_state.results = []
         st.success("Database cleared.")
+    if hosted():
+        st.caption("Each visitor has a private, temporary database that is discarded when the session ends.")
 
-tab_extract, tab_db, tab_cmp = st.tabs(["1 · Extract", "2 · Database & export", "3 · Compare & accuracy"])
+api_key = SERVER_KEY or user_key
+claude_ok = bool(api_key)
+
+tab_extract, tab_db, tab_cmp = st.tabs(["📄 Extract", "🗂️ Database", "⚖️ Compare"])
+
+
+# ---------------------------------------------------------------- rendering helpers
+def card(label: str, value: str, sub: str = "") -> str:
+    return (f'<div class="card"><div class="lbl">{html.escape(label)}</div>'
+            f'<div class="val">{html.escape(value)}</div><div class="sub">{html.escape(sub)}</div></div>')
+
+
+def money(v: float, cur: str | None) -> str:
+    sym = {"GBP": "£", "EUR": "€"}
+    return f"{sym.get(cur, (cur or '') + ' ')}{v / 1e6:,.2f}m"
+
+
+def render_record(rec, text: str) -> None:
+    ok = rec.status == "OK"
+    title = f"{'✅' if ok else '⚠️'} {rec.asset_name or rec.file_name}"
+    with st.expander(title, expanded=True):
+        badge = '<span class="badge ok">OK</span>' if ok else '<span class="badge rev">Needs review</span>'
+        st.markdown(f'{badge} <span class="meta">&nbsp;{html.escape(rec.file_name)} · '
+                    f'{"Claude" if rec.method == "claude" else "rule-based"} · '
+                    f'completeness {rec.completeness_pct:.0f}%</span>', unsafe_allow_html=True)
+        rent_sub = (f"€{rec.rent_eur_per_sqm:,.0f} / sqm / yr on let area" if rec.rent_eur_per_sqm else "") + \
+                   (f" · quoted per {rec.rent_period_reported}" if rec.rent_period_reported not in (None, "year") else "")
+        price_val = money(rec.asking_price, rec.price_currency) if rec.asking_price else \
+            ("POA" if rec.price_basis == "price on application" else "—")
+        price_sub = (rec.price_basis or "") + (f" · €{rec.price_eur_per_sqm:,.0f} / sqm" if rec.price_eur_per_sqm else "")
+        cards = [
+            card("Location", rec.city or "—", " ".join(x for x in (rec.postcode, rec.country) if x) or "no postcode"),
+            card("Total area", f"{rec.area_sqm:,.0f} sqm" if rec.area_sqm else "—",
+                 f"{rec.area_sqft:,.0f} sq ft · reported in {rec.area_unit_reported}" if rec.area_sqft else ""),
+            card("Vacancy", f"{rec.vacancy_rate_pct:.0f}%" if rec.vacancy_rate_pct is not None else "—"),
+            card("Passing rent p.a.",
+                 money(rec.passing_rent_annual, rec.rent_currency) if rec.passing_rent_annual else "—", rent_sub),
+            card("Asking price", price_val, price_sub),
+            card("Net initial yield", f"{rec.stated_niy_pct:.2f}%" if rec.stated_niy_pct is not None else "—",
+                 f"recalculated: {rec.calculated_niy_pct:.2f}%" if rec.calculated_niy_pct is not None else ""),
+            card("Tenants", ", ".join(rec.main_tenants) or "—"),
+            card("ESG rating", rec.esg_rating or "—"),
+        ]
+        st.markdown(f'<div class="cards">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+        flags, evidence, raw = st.tabs([f"Validation flags ({len(rec.flags)})",
+                                        f"Evidence ({len(rec.evidence)})", "Raw PDF text"])
+        with flags:
+            if not rec.flags:
+                st.write("No issues found.")
+            st.markdown("".join(
+                f'<div class="flag">{SEV_ICON[f.severity]} <code>{html.escape(f.field)}</code> '
+                f'{html.escape(f.message)}</div>' for f in rec.flags), unsafe_allow_html=True)
+        with evidence:
+            if rec.evidence:
+                st.dataframe(pd.DataFrame([e.model_dump() for e in rec.evidence]), hide_index=True, width="stretch")
+            else:
+                st.caption("No evidence quotes.")
+        with raw:
+            st.code(text or "(no text layer)", language=None, wrap_lines=True, height=320)
+
 
 # ---------------------------------------------------------------- extract tab
 with tab_extract:
-    uploads = st.file_uploader("Drop brochure PDFs here", type="pdf", accept_multiple_files=True)
-    c1, c2 = st.columns([1, 4])
-    use_samples = c1.button(f"Use {len(list(SAMPLES.glob('*.pdf')))} sample brochures")
-    run = c2.button("▶ Extract", type="primary", disabled=not uploads)
+    options = ["Claude (LLM)", "Rule-based (offline)"]
+    method_label = st.segmented_control(
+        "Extraction method", options, default=options[0] if claude_ok else options[1], width="stretch",
+        help="Claude reads the brochure and returns a typed schema. The rule-based regex extractor is the "
+             "offline baseline it is compared against.")
+    method = "claude" if method_label == options[0] else "rules"
+    if method == "claude" and not claude_ok:
+        st.info("Claude needs an API key (sidebar ›). The rule-based extractor works without one.")
+
+    n_samples = len(list(SAMPLES.glob("*.pdf")))
+    use_samples = st.button(f"✨ Run the {n_samples} sample brochures", type="primary", width="stretch")
+    uploads = st.file_uploader("…or upload your own brochure PDFs", type="pdf", accept_multiple_files=True)
+    run = st.button(f"▶ Extract {len(uploads)} uploaded PDF(s)", width="stretch") if uploads else False
 
     files: list[tuple[str, bytes]] = []
     if use_samples:
@@ -49,83 +213,61 @@ with tab_extract:
     elif run and uploads:
         files = [(u.name, u.getvalue()) for u in uploads]
 
-    if files and method == "claude" and not api_key:
-        st.error("Add an API key in the sidebar, or switch to the rule-based method.")
-        files = []
+    if files and method == "claude":
+        if not claude_ok:
+            st.error("Add an API key in the sidebar, or switch to the rule-based method.")
+            files = []
+        elif SERVER_KEY and st.session_state.claude_runs + len(files) > CLAUDE_RUNS_PER_SESSION:
+            st.warning(f"Demo limit: {CLAUDE_RUNS_PER_SESSION} Claude extractions per visit. "
+                       "Switch to rule-based to keep exploring.")
+            files = []
 
-    for name, data in files:
-        with st.spinner(f"Processing {name} …"):
+    if files:
+        results, bar = [], st.progress(0.0, text="Starting …")
+        for i, (name, data) in enumerate(files):
+            bar.progress(i / len(files), text=f"Processing {name} …")
             try:
-                rec, text = process(data, name, method, api_key=api_key or None, model=model)
+                rec, text = process(data, name, method, api_key=api_key or None, model=model, db_path=DB)
+                results.append((rec, text))
+                if method == "claude":
+                    st.session_state.claude_runs += 1
             except Exception as e:
                 st.error(f"{name}: {e}")
-                continue
+        bar.empty()
+        st.session_state.results = results
 
-        badge = "✅ OK" if rec.status == "OK" else "⚠️ Needs review"
-        with st.expander(f"{badge} — {rec.asset_name or name}  ·  completeness {rec.completeness_pct:.0f}%",
-                         expanded=True):
-            sym = {"GBP": "£", "EUR": "€"}
-            money = lambda v, cur: f"{sym.get(cur, (cur or '') + ' ')}{v / 1e6:,.2f}m"
-            cards = [
-                ("Location", rec.city or "—", rec.postcode or "no postcode"),
-                ("Total area", f"{rec.area_sqm:,.0f} sqm" if rec.area_sqm else "—",
-                 f"{rec.area_sqft:,.0f} sq ft (reported in {rec.area_unit_reported})" if rec.area_sqft else ""),
-                ("Vacancy", f"{rec.vacancy_rate_pct:.0f}%" if rec.vacancy_rate_pct is not None else "—", ""),
-                ("Passing rent p.a.",
-                 money(rec.passing_rent_annual, rec.rent_currency) if rec.passing_rent_annual else "—",
-                 (f"€{rec.rent_eur_per_sqm:,.0f} / sqm / yr on let area" if rec.rent_eur_per_sqm else "")
-                 + (f" · quoted per {rec.rent_period_reported}" if rec.rent_period_reported not in (None, "year") else "")),
-                ("Asking price",
-                 money(rec.asking_price, rec.price_currency) if rec.asking_price else
-                 ("POA" if rec.price_basis == "price on application" else "—"),
-                 (rec.price_basis or "") + (f" · €{rec.price_eur_per_sqm:,.0f} / sqm" if rec.price_eur_per_sqm else "")),
-                ("Net initial yield",
-                 f"{rec.stated_niy_pct:.2f}%" if rec.stated_niy_pct is not None else "—",
-                 f"recalculated from rent and price: {rec.calculated_niy_pct:.2f}%"
-                 if rec.calculated_niy_pct is not None else ""),
-            ]
-            for row in (cards[:3], cards[3:]):
-                for col, (label, value, sub) in zip(st.columns(3), row):
-                    col.metric(label, value)
-                    if sub:
-                        col.caption(sub)
-            st.write(f"**Tenants:** {', '.join(rec.main_tenants) or '—'}   ·   **ESG:** {rec.esg_rating or '—'}")
-
-            left, right = st.columns(2)
-            with left:
-                st.markdown("**Validation flags**")
-                if not rec.flags:
-                    st.write("No issues found.")
-                for f in rec.flags:
-                    st.write(f"{SEV_ICON[f.severity]} `{f.field}` — {f.message}")
-            with right:
-                st.markdown("**Evidence (verbatim quotes from the PDF)**")
-                if rec.evidence:
-                    st.dataframe(pd.DataFrame([e.model_dump() for e in rec.evidence]),
-                                 hide_index=True, width="stretch")
-            with st.popover("Show raw PDF text"):
-                st.text(text)
-    if files:
-        st.success("Saved to SQLite. See the Database tab to review and export.")
+    if st.session_state.results:
+        res = st.session_state.results
+        n_ok = sum(r.status == "OK" for r, _ in res)
+        st.success(f"{len(res)} brochure(s) extracted and saved to SQLite: {n_ok} OK, "
+                   f"{len(res) - n_ok} need review. Open the Database tab to review and export.")
+        for rec, text in res:
+            render_record(rec, text)
+    else:
+        st.caption("Tip: run the samples once with each method, then open the Compare tab.")
 
 # ---------------------------------------------------------------- database tab
 with tab_db:
-    df = storage.load()
+    df = storage.load(DB)
     if df.empty:
         st.info("No records yet. Extract some brochures first.")
     else:
-        k = st.columns(4)
-        k[0].metric("Assets", df["file_sha256"].nunique())
-        k[1].metric("Total area", f"{df.drop_duplicates('file_sha256')['area_sqm'].sum():,.0f} sqm")
-        k[2].metric("Needs review", int((df["status"] != "OK").sum()))
-        k[3].metric("Avg completeness", f"{df['completeness_pct'].mean():.0f}%")
+        assets = df.drop_duplicates("file_sha256")
+        st.markdown('<div class="cards">' + "".join([
+            card("Assets", f"{assets.shape[0]}", f"{len(df)} extraction(s)"),
+            card("Total area", f"{assets['area_sqm'].sum() / 1000:,.0f}k sqm"),
+            card("Needs review", f"{int((df['status'] != 'OK').sum())}"),
+            card("Avg completeness", f"{df['completeness_pct'].mean():.0f}%"),
+        ]) + "</div>", unsafe_allow_html=True)
 
-        st.markdown("**Review & correct** – edit cells, tick *reviewed*, then save. Analyst edits overwrite the "
-                    "extracted values (sq ft is recalculated from sqm).")
-        show = ["id", "reviewed", "status", "method", "file_name", "asset_name", "city", "postcode", "country",
+        st.markdown("##### Review & correct")
+        st.caption("Edit cells, tick *reviewed*, then save. Analyst edits overwrite the extracted values "
+                   "(sq ft is recalculated from sqm).")
+        show = ["id", "reviewed", "status", "method", "asset_name", "city", "postcode", "country",
                 "area_sqm", "area_sqft", "passing_rent_annual", "rent_currency", "rent_eur_per_sqm",
                 "vacancy_rate_pct", "main_tenants", "esg_rating", "asking_price", "price_currency",
-                "stated_niy_pct", "calculated_niy_pct", "price_eur_per_sqm", "completeness_pct", "flag_count"]
+                "stated_niy_pct", "calculated_niy_pct", "price_eur_per_sqm", "completeness_pct", "flag_count",
+                "file_name"]
         view = df[show].copy()
         view["reviewed"] = view["reviewed"].astype(bool)
         edited = st.data_editor(
@@ -134,6 +276,9 @@ with tab_db:
                       "calculated_niy_pct", "price_eur_per_sqm",
                       "completeness_pct", "flag_count", "country", "rent_currency"],
             column_config={
+                "id": None,
+                "reviewed": st.column_config.CheckboxColumn("✓", width="small", pinned=True),
+                "asset_name": st.column_config.TextColumn("Asset", pinned=True),
                 "area_sqm": st.column_config.NumberColumn(format="%.0f"),
                 "area_sqft": st.column_config.NumberColumn(format="%.0f"),
                 "passing_rent_annual": st.column_config.NumberColumn(format="%.0f"),
@@ -143,30 +288,33 @@ with tab_db:
                 "vacancy_rate_pct": st.column_config.NumberColumn(min_value=0, max_value=100),
             },
         )
-        b1, b2 = st.columns([1, 4])
-        if b1.button("💾 Save review"):
-            storage.save_review(edited)
+        b1, b2 = st.columns(2)
+        if b1.button("💾 Save review", width="stretch"):
+            storage.save_review(edited, DB)
             st.success("Saved.")
             st.rerun()
         b2.download_button("⬇️ Export CSV", df.drop(columns=["flags_json", "evidence_json"]).to_csv(index=False),
-                           file_name="logistics_assets.csv", mime="text/csv")
+                           file_name="logistics_assets.csv", mime="text/csv", width="stretch")
 
-        st.markdown("**Rent per sqm on let area (EUR)**")
+        st.markdown("##### Rent per sqm on let area (EUR / yr)")
         chart = df.dropna(subset=["rent_eur_per_sqm"]).drop_duplicates("file_sha256")
         if not chart.empty:
-            st.bar_chart(chart.set_index("asset_name")["rent_eur_per_sqm"])
+            st.bar_chart(chart.set_index("asset_name")["rent_eur_per_sqm"], horizontal=True,
+                         color="#1d4f7c", height=260)
 
-        st.markdown("**All open flags**")
-        rows = [{"asset": r.asset_name, "method": r.method, **f}
+        st.markdown("##### Open flags")
+        rows = [{"asset": r.asset_name or r.file_name, "method": r.method, **f}
                 for r in df.itertuples() for f in json.loads(r.flags_json) if f["severity"] != "info"]
         if rows:
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        else:
+            st.caption("No open warnings or errors.")
 
 # ---------------------------------------------------------------- compare tab
 with tab_cmp:
-    st.markdown("**Claude vs rule-based, per brochure.** Run the same PDFs with both methods (switch in the sidebar) "
-                "and differences are highlighted.")
-    df = storage.load()
+    st.markdown("##### Claude vs rule-based, per brochure")
+    st.caption("Run the same PDFs with both methods and the differences are highlighted.")
+    df = storage.load(DB)
     if df.empty or df["method"].nunique() < 2:
         st.info("Extract the brochures with both methods to compare them here.")
     else:
@@ -184,8 +332,8 @@ with tab_cmp:
                                       axis=1), hide_index=True, width="stretch",
                      column_order=["file_name", "field", *methods])
 
-    st.markdown("**Accuracy on the hand-labelled golden set** (`python evaluate.py`)")
-    report = Path(__file__).parent / "docs" / "eval_report.md"
+    st.markdown("##### Accuracy on the hand-labelled golden set")
+    report = ROOT / "docs" / "eval_report.md"
     if report.exists():
         st.markdown(report.read_text(encoding="utf-8"))
     else:
