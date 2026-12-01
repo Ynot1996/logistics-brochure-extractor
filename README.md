@@ -4,7 +4,7 @@ Turns agents' sales brochures (PDF) for European logistics warehouses into a cle
 database. Built as a weekend-sized prototype of the "unstructured documents -> structured data" workflow.
 
 **Live demo: https://logistics-brochure-extractor-n9em5e6c9es3aoffmes2gx.streamlit.app** (works without an API key
-in rule-based mode; open the *Data quality* tab for how correctness is checked)
+in rule-based mode: choose a brochure, click *Extract data*, and every field shows ✅ or ⚠️ with the PDF quote)
 
 ![Extract view](docs/screenshot_extract.png)
 
@@ -39,13 +39,11 @@ five layers and **measured**, not assumed:
 | 2. Source grounding | Every number must appear in its evidence quote (or the PDF text), every name (asset, city, postcode, tenant) must appear in the PDF, and the currency in the quote must match. Number formats such as `1.234,5`, `2 041 200` and `£41.5m` are parsed. Each field gets a status: verified / derived / mismatch / missing / manual | `verify.py` |
 | 3. Business rules | Unit conversion, plausibility ranges, tenancy schedule must add up to the headline area and rent, NIY recalculated from rent and price, postcode formats, missing fields | `validate.py` |
 | 4. Measured accuracy | Hand-labelled golden set scored field by field (`evaluate.py`), and an **error-injection test** (`robustness.py`) that corrupts known-correct extractions in 17 realistic ways and checks the right field is flagged: **34/34 caught** (26/34 without layer 2). Both run in CI and fail the build on regression | `evaluate.py`, `robustness.py`, `tests/` |
-| 5. Human review | A record is `OK` only with zero warnings; otherwise *Needs review*. Analyst corrections are written to an `edits` audit table (old value, new value, UTC time) | `storage.py`, `app.py` |
+| 5. Human review | A record is `OK` only with zero warnings; otherwise *Needs review*. `storage.save_review` writes analyst corrections to an `edits` audit table (old value, new value, UTC time) | `storage.py` |
 
-The app shows all of this: a **Source check** tab per brochure (e.g. "11/11 values traced to the PDF"), the audit
-trail under Database, and a **Data quality** tab with the error-injection results and golden-set accuracy (with a
-server API key it can also score Claude on the golden set live). Full latest report: [`docs/eval_report.md`](docs/eval_report.md).
-
-![Data quality tab](docs/screenshot_quality.png)
+The app keeps this to one screen: each field gets ✅ (found in the PDF), ⚠️ (a check failed, with the reason) or
+▫️ (not in the brochure), with the quote it came from, and "How do we know the numbers are right?" shows the
+error-injection and golden-set results. Full latest report: [`docs/eval_report.md`](docs/eval_report.md).
 
 ### Validation checks (`validate.py`)
 
