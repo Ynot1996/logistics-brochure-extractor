@@ -15,11 +15,17 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-import evaluate
-import robustness
-import storage
-from extract import DEFAULT_MODEL
-from pipeline import process
+import importlib
+
+import schema, extract, verify, validate, storage, pipeline, evaluate, robustness  # noqa: E401
+
+# Streamlit re-runs this script on every interaction but keeps imported modules in memory. After a redeploy
+# (git pull on Streamlit Cloud) that can leave an old schema.py loaded next to a new app.py, so reload the
+# project's own modules, in dependency order, on each run. Costs a few milliseconds.
+for _m in (schema, extract, verify, validate, storage, pipeline, evaluate, robustness):
+    importlib.reload(_m)
+DEFAULT_MODEL = extract.DEFAULT_MODEL
+process = pipeline.process
 
 ROOT = Path(__file__).parent
 SAMPLES = ROOT / "sample_pdfs"
@@ -161,7 +167,7 @@ def render_record(rec, text: str) -> None:
     title = f"{'✅' if ok else '⚠️'} {rec.asset_name or rec.file_name}"
     with st.expander(title, expanded=True):
         badge = '<span class="badge ok">OK</span>' if ok else '<span class="badge rev">Needs review</span>'
-        checks = [c for c in rec.field_checks if c.status != "missing"]
+        checks = [c for c in getattr(rec, 'field_checks', []) if c.status != "missing"]
         traced = sum(c.status in ("verified", "derived") for c in checks)
         st.markdown(f'{badge} <span class="badge src">🔎 {traced}/{len(checks)} values traced to the PDF</span>'
                     f' <span class="meta">&nbsp;{html.escape(rec.file_name)} · '
@@ -193,7 +199,7 @@ def render_record(rec, text: str) -> None:
         with src_tab:
             st.dataframe(pd.DataFrame([{"": CHECK_ICON[c.status], "field": c.field,
                                         "value / reason": c.detail, "status": c.status, "source quote": c.source}
-                                       for c in rec.field_checks]),
+                                       for c in getattr(rec, 'field_checks', [])]),
                          hide_index=True, width="stretch",
                          column_config={"": st.column_config.TextColumn(width=40)})
             st.caption("Every value is matched back to the PDF independently of the extractor: numbers must appear "
@@ -267,7 +273,7 @@ with tab_extract:
         for rec, text in res:
             render_record(rec, text)
     else:
-        st.caption("Tip: run the samples once with each method, then open the Compare tab.")
+        st.caption("Tip: run the samples once with each method, then open the Data quality tab.")
 
 # ---------------------------------------------------------------- database tab
 with tab_db:
